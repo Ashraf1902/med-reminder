@@ -1,6 +1,7 @@
 export * from "./auth.js";
 export * from "./health.js";
 export * from "./medicine.js";
+export * from "./scan.js";
 
 export const APP_NAME = "Med Reminder";
 

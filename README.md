@@ -12,16 +12,16 @@ session.
 
 ## Status
 
-Phase 2 (medicines and schedules) is complete. Accounts, profiles, medicine CRUD, schedules,
-dose generation with DST handling, the missed-dose job and adherence stats exist. OCR and the
-clients start in Phase 3.
+Phase 3 (OCR) is complete. Accounts, profiles, medicine CRUD, schedules, dose generation with DST
+handling, the missed-dose job and adherence stats exist, plus the private OCR service, scan upload,
+deterministic field extraction, explicit confirmation and the evaluation report.
 
 | Phase | State |
 |---|---|
 | 0 Setup | Done |
 | 1 Data and auth | Done |
 | 2 Medicines and schedules | Done |
-| 3 OCR | Not started |
+| 3 OCR | Done |
 | 4 Mobile core | Not started |
 | 5 Reminders | Not started |
 | 6 Web | Not started |
@@ -53,11 +53,18 @@ docker compose -f infra/docker-compose.yml up -d
 # 4. Apply migrations
 pnpm --filter @med/api prisma:deploy
 
-# 5. Run
+# 5. OCR service (needed for scanning; manual entry works without it)
+cd services/ocr
+py -3.13 -m venv .venv
+.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --port 8000
+
+# 6. Run, from the repo root in another terminal
 pnpm dev          # API on :4000 and web on :3000
 pnpm dev:mobile   # Expo dev server on :8081
 
-# 6. Verify everything the way CI does
+# 7. Verify everything the way CI does
 pnpm verify
 ```
 
@@ -122,6 +129,54 @@ curl -X PUT http://localhost:4000/api/v1/medicines/<medicineId>/schedule \
   -d '{"timesOfDay":["08:00","20:00"],"daysOfWeek":[],"startDate":"2026-12-13","doseText":"1 capsule"}'
 ```
 
+### Scans and OCR
+
+Scanning is a two-step flow. Uploading a photo never creates a medicine:
+
+| Method and path | Body | Purpose |
+|---|---|---|
+| `POST /api/v1/scans` | multipart field `file` | Validate, store and OCR a JPEG/PNG (max 8 MB) |
+| `GET /api/v1/scans/:id` | — | Raw OCR text, suggested fields and confidence |
+| `GET /api/v1/scans/:id/image` | — | The normalised JPEG, for showing next to the fields |
+| `POST /api/v1/scans/:id/confirm` | `name, strength?, form?, notes?, candidateIndex?` | Create the medicine from the user-checked fields |
+
+```bash
+curl -X POST http://localhost:4000/api/v1/scans \
+  -H "Authorization: Bearer <accessToken>" \
+  -F "file=@box.jpg"
+
+curl -X POST http://localhost:4000/api/v1/scans/<scanId>/confirm \
+  -H "Authorization: Bearer <accessToken>" -H "Content-Type: application/json" \
+  -d '{"name":"Amoxicillin","strength":"500 mg","form":"capsule"}'
+```
+
+The API checks the real file type from its bytes, rejects anything that is not a decodable JPEG or
+PNG, applies EXIF rotation and re-encodes the image so metadata is dropped. The private photo is
+stored under `SCAN_STORAGE_DIR`, served only to its owner at `GET /scans/:id/image`, deleted once
+every candidate is confirmed, and unconfirmed scans are deleted after `SCAN_TTL_HOURS` (default 24).
+OCR text and photos are never logged.
+
+One photo can contain several medicines. The response lists up to five candidates; pass
+`candidateIndex` to confirm one at a time (it is implied when there is only one). Each index can be
+confirmed once, and the photo stays until the last suggestion is done.
+
+If OCR is down, times out or returns an invalid payload, the scan comes back `FAILED` with no
+candidates; the user can still type the fields and confirm. A scan can only be confirmed by its
+owner. The extracted fields are a draft, never a saved medicine by themselves.
+
+The OCR service is FastAPI + PaddleOCR, runs on the private network and exposes `/health`, `/ready`
+and `POST /ocr`. It reads printed English text only; Arabic is a later stretch goal.
+
+### Evaluation
+
+`docs/ocr-evaluation.md` reports name and strength accuracy on 30 made-up prescriptions rendered
+locally with blur, glare, tilt, low light and JPEG noise. Re-run it with:
+
+```bash
+cd services/ocr
+.venv\Scripts\python.exe -m evaluation.run --report ../../docs/ocr-evaluation.md
+```
+
 Health checks:
 
 - API: <http://localhost:4000/api/v1/health>
@@ -141,7 +196,8 @@ Health checks:
 | `pnpm build` | Build every workspace in dependency order |
 | `pnpm format` / `pnpm format:check` | Prettier write / check |
 | `pnpm verify` | lint + typecheck + test + build (what CI runs) |
-| `python -m pytest -q` in `services/ocr` | OCR service tests |
+| `py -3.13 -m pytest -q` in `services/ocr` | OCR service tests |
+| `.venv\Scripts\python.exe -m evaluation.run` in `services/ocr` | Rebuild the OCR accuracy report |
 
 ## Layout
 
@@ -170,3 +226,8 @@ docs/           Progress, architecture, OCR evaluation, test report
 - **Port already in use** — set `API_PORT` in `.env`, or stop the other process.
 - **Expo cannot resolve `@med/shared`** — run `pnpm install` from the repo root; the workspace
   package is linked through pnpm, not copied.
+- **PaddleOCR fails with `ConvertPirAttribute2RuntimeAttribute not support`** — a PaddlePaddle
+  3.3.x CPU/oneDNN regression (Paddle issues #77340 and #79749). `app/engine.py` already passes
+  `enable_mkldnn=False`; if you change that, pin `paddlepaddle==3.2.2` instead.
+- **Scan returns `FAILED` with no fields** — check `OCR_SERVICE_URL` and that the OCR service is
+  running; the app should offer manual entry rather than block the user.

@@ -55,3 +55,4 @@ Thumbs.db
 # Local data and uploads
 tmp/
 uploads/
+.data/

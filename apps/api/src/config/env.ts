@@ -11,6 +11,8 @@ export const envSchema = z.object({
   DATABASE_URL: z.string().min(1).default("postgresql://med:med@localhost:5432/med?schema=public"),
   OCR_SERVICE_URL: z.url().default("http://localhost:8000"),
   OCR_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
+  SCAN_STORAGE_DIR: z.string().min(1).default("./.data/scans"),
+  SCAN_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   DOSE_MISS_GRACE_MINUTES: z.coerce.number().int().positive().default(120),
   JWT_ACCESS_SECRET: z.string().min(32).default(DEV_ACCESS_SECRET),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),

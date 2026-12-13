@@ -3,6 +3,13 @@ uvicorn[standard]==0.56.0
 pydantic==2.14.4
 python-multipart==0.0.34
 
-# Test dependencies (kept in one file while the service has no PaddleOCR yet).
+# Self-hosted OCR. PaddlePaddle 3.3.1 has a cp313 Windows wheel; PaddleOCR
+# downloads its English PP-OCR models on first use.
+paddlepaddle==3.3.1
+paddleocr==3.8.0
+# Used by the evaluation harness to render synthetic prescription images.
+pillow==13.0.0
+
+# Test dependencies. CI installs requirements-test.txt (without Paddle) instead.
 pytest==9.2.0
-httpx2==2.18.1
+httpx==0.29.0

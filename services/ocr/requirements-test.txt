@@ -1,0 +1,13 @@
+# Lightweight dependencies for tests and the API contract.
+#
+# CI installs this file, not requirements.txt: the PaddlePaddle/PaddleOCR
+# wheels are large and the tests use a fake engine, so the real model stays a
+# deployment concern. Run the evaluation locally after a full install.
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+python-multipart==0.0.34
+pillow==13.0.0
+
+pytest==9.2.0
+httpx==0.29.0

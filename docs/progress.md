@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-13 (Phase 2)
+Updated: 2026-12-13 (Phase 3)
 
 ## Done
 
@@ -70,6 +70,37 @@ Updated: 2026-12-13 (Phase 2)
   missed-dose transitions, take/undo idempotency, adherence maths and cross-user 404s. Shared tests
   grew from 17 to 36.
 
+### Phase 3 — OCR, scans and confirmation
+
+- FastAPI service in `services/ocr`: `POST /ocr` accepts one JPEG/PNG up to 8 MB, applies EXIF
+  rotation, strips metadata, resizes to 1600 px on the long side and runs PaddleOCR 3.8.0
+  (PP-OCRv6 medium, English) on CPU. `enable_mkldnn=False` works around a PaddlePaddle 3.3.x oneDNN
+  crash. Health `/health` and readiness `/ready`; a missing model is a 503 `OCR_UNAVAILABLE`.
+  The API logs no image bytes and no OCR text; OCR text lives only in the scan row until expiry.
+- Deterministic extraction in `app/extract.py`, no model involved: strength (`mg`, `mcg`, `µg`, `g`,
+  `ml`, `IU`, `%`, `250 mg/5 ml`, `100 IU/ml`), form (tablet, capsule, syrup, …), and name from
+  lines ranked by text height and position while skipping manufacturer, batch, expiry and
+  instruction lines. Up to five candidates per photo; one prescription can contain several.
+- API scan module: magic-byte type validation, Sharp re-encode to JPEG (this is what strips EXIF),
+  private disk storage (`SCAN_STORAGE_DIR`, mode 0600, `id.jpg` keys), an OCR client with a
+  configurable timeout and Zod validation of the OCR contract. A failed, timed-out or invalid OCR
+  response still creates a `FAILED` scan, so the app can offer manual entry.
+- `POST /scans`, `GET /scans/:id`, `GET /scans/:id/image` (owner-only, `no-store`) and
+  `POST /scans/:id/confirm`. Confirmation is user-checked fields only; `candidateIndex` selects
+  which suggestion is being confirmed. The read, medicine insert and confirmation share a
+  serializable transaction, so one candidate cannot produce two medicines; a `P2034` retry conflict
+  maps to 409 `SCAN_CONFLICT`. The photo is removed when the last candidate is confirmed.
+- Hourly `ScanJobs` cleanup deletes expired scans and files; it is skipped in tests.
+- Shared `scan.ts` schemas: scan status, OCR field, candidate, line box, OCR result, scan fields
+  (candidates + confirmed indexes), scan response and confirm body.
+- Tests: 26 new OCR pytest cases (normalisation, extraction rules, the HTTP contract with a fake
+  engine, evaluation-set sanity), 24 new API tests and 15 shared schema tests (upload, real-type
+  rejection, 8 MB limit, isolation, candidate-by-candidate confirmation, double-confirm, processing
+  scan, OCR failure/timeout/invalid payload, cleanup, image route). The scan e2e suite runs a local
+  OCR stub that can answer, fail, time out or break the contract.
+- Evaluation: 30 locally rendered made-up prescriptions with blur, glare, tilt, low light and JPEG
+  noise, scored by `services/ocr/evaluation/run.py`. See `docs/ocr-evaluation.md`.
+
 ## Verified locally (2026-12-13)
 
 | Check | Command | Result |
@@ -78,7 +109,7 @@ Updated: 2026-12-13 (Phase 2)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 36 shared + 73 api tests (unit + e2e) |
+| Unit tests | `pnpm test` | Pass: 51 shared + 97 api tests (unit + e2e) |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
 | Migration | `pnpm --filter @med/api prisma:deploy` | `20261213070000_init` applied to `med` |
 | Medicines (live) | create → schedule 2 times/day → list doses → take → undo | 28 doses over 14 days; take 200, undo of a past dose became MISSED |
@@ -88,7 +119,10 @@ Updated: 2026-12-13 (Phase 2)
 | Isolation (tests) | e2e + `UserScope` unit tests | A cannot read/update/delete B's account, medicines or doses; scoped filters exclude B's rows |
 | Docker compose | `docker compose -f infra/docker-compose.yml up -d` | **Not run**, Docker cannot start on this machine (see below) |
 | Mobile bundle | `expo export --platform android` (Phase 0) | Pass, Metro resolves `@med/shared` |
-| OCR tests | `py -3.13 -m pytest -q` in `services/ocr` (Phase 0) | 3 passed |
+| OCR tests | `.venv\Scripts\python.exe -m pytest -q` in `services/ocr` | 29 passed |
+| OCR (live) | real `PaddleOCR` inference on a rendered box photo | `AMOXICILLIN / 500 mg / capsule` extracted |
+| Scan flow (live) | real OCR service → `POST /scans` → `GET /scans/:id/image` → confirm | READY with one candidate, 0 medicines before confirm, image 200 `image/jpeg`, confirm created 1 medicine, image 404 and second confirm 409 after |
+| OCR evaluation | `python -m evaluation.run --report ../../docs/ocr-evaluation.md` | Name 30/30, strength 30/30; see `docs/ocr-evaluation.md` |
 
 The Phase 1 database checks ran against portable PostgreSQL 18.2 binaries extracted to
 `%TEMP%\med-pg18`, data in `%TEMP%\med-pgdata`, trust auth on `localhost:5432`, with the
@@ -130,11 +164,30 @@ or a hosted database replaces it for normal development.
   rewrite history. Job bodies are skipped in tests so cron timing cannot race the suite.
 - Adherence excludes PENDING doses from the percentage so the number reflects judged doses only;
   a range with no judged doses reports 0.
+- **OCR runs in its own service.** The API never imports Python and the model stays off the request
+  path of the main process; the OCR service is private and has no persistence. The API talks to it
+  over HTTP with a 20 s default timeout.
+- **Extraction stays deterministic.** PaddleOCR returns lines; ranking and field rules are plain
+  Python so they are testable without the model and cannot invent a medicine name from an LLM.
+- **A failed scan is a product state, not an error page.** OCR failure, timeout or a contract
+  mismatch still returns 201 with `FAILED`, and manual confirmation works. Upload-level errors
+  (missing file, wrong type, too large) are 400/415/413 because no scan exists yet.
+- **The photo is private and temporary.** It is served only to its owner with `Cache-Control:
+  no-store`, re-encoded to drop EXIF, deleted when every candidate is confirmed and deleted with
+  expired scans after 24 hours. The API stores it behind an opaque `id.jpg` key.
+- **One photo, several medicines.** `candidateIndex` is explicit only when OCR found more than one
+  candidate; a single-candidate scan defaults to index 0. Confirmed indexes live in the scan's
+  `fields` JSON (`{ candidates, confirmed }`), so no migration was needed and older array-shaped
+  `fields` values still read correctly.
+- **Confirmation is serializable.** The scan is re-read inside the transaction, so two concurrent
+  confirms cannot both succeed; a serialization failure returns 409 and the app can retry.
+- **CI does not install Paddle.** The pytest suite uses a fake engine; `requirements-test.txt`
+  keeps the CI job small and fast, while `requirements.txt` pins the real runtime for deployment.
 
 ## Remaining
 
-- Phase 3: OCR service, upload, extraction, confirm endpoint and the accuracy report.
-- Phases 4–8 per `PLAN.md` section 10.
+- Phase 4: mobile auth, scan, review, schedule, list.
+- Phases 5–8 per `PLAN.md` section 10.
 
 ## Known problems
 
@@ -148,7 +201,18 @@ or a hosted database replaces it for normal development.
   stay valid until they expire (15 minutes) after logout or a password change, by design.
 - The cron jobs assume one API instance. Running several replicas would duplicate work; the unique
   constraint makes generation harmless, but Phase 7/8 should add a distributed lock or a single
-  scheduler process for the missed-dose job (it is idempotent too, so the risk is wasted queries).
+  scheduler process for the missed-dose and scan-cleanup jobs (both are idempotent, so the risk is
+  wasted queries).
+- Scan photos are stored on local disk. Several API replicas or containers without a shared volume
+  would not see each other's uploads; Phase 8 should move `SCAN_STORAGE_DIR` to object storage or a
+  shared volume. A crash between writing the file and the database update can also leave an orphan
+  file that the row-based cleanup cannot see.
+- The review screen must fetch `GET /scans/:id/image` with the access token; a plain image URL
+  cannot carry an `Authorization` header. The mobile client should use an authenticated fetch or a
+  short-lived signed URL (not implemented).
+- OCR accuracy is measured on rendered labels, not camera photos (see `docs/ocr-evaluation.md`), and
+  the evaluation fixture is synthetic. Real boxes with curved foil, small print and Arabic panels
+  will score lower until a private real-photo set is added.
 - Dose generation catches invalid time zones per user, so one broken account cannot stop the job,
   but the failure is silent apart from the job-level error log.
 - No OpenAPI document yet (Phase 8 deliverable); the endpoint table in the README is the current
@@ -158,7 +222,8 @@ or a hosted database replaces it for normal development.
 - `pnpm install` warns that `@react-native/community-cli-plugin@0.88.2` expects
   `@react-native/metro-config@0.88.2` but found `0.89.0`. Bundling works, but Phase 4 must confirm
   the Metro toolchain on a device.
-- PaddleOCR wheels on Python 3.13/3.14 and Windows are unverified; Phase 3 must confirm the
-  supported Python version before pinning the OCR image.
+- PaddlePaddle 3.3.1 + PaddleOCR 3.8.0 run on Windows with Python 3.13 (cp313 wheel, verified by
+  real inference). Linux wheels and the future container image are unverified; pin them when the
+  OCR image is built in Phase 8.
 - Python 3.8 is the default `python` on this machine; use `py -3.13` for `services/ocr`.
 - `apps/api` reads `.env` from the repo root only in development; production must inject variables.
