@@ -12,14 +12,15 @@ session.
 
 ## Status
 
-Phase 1 (data and auth) is complete. Accounts, sessions, profiles and user-scoped data access
-exist; product features (medicines, scans, reminders) start in Phase 2.
+Phase 2 (medicines and schedules) is complete. Accounts, profiles, medicine CRUD, schedules,
+dose generation with DST handling, the missed-dose job and adherence stats exist. OCR and the
+clients start in Phase 3.
 
 | Phase | State |
 |---|---|
 | 0 Setup | Done |
 | 1 Data and auth | Done |
-| 2 Medicines and schedules | Not started |
+| 2 Medicines and schedules | Done |
 | 3 OCR | Not started |
 | 4 Mobile core | Not started |
 | 5 Reminders | Not started |
@@ -85,6 +86,40 @@ curl -X POST http://localhost:4000/api/v1/auth/register \
   -d '{"email":"you@example.com","password":"a-long-password","name":"You","timezone":"Africa/Cairo"}'
 
 curl http://localhost:4000/api/v1/me -H "Authorization: Bearer <accessToken>"
+```
+
+### Medicines, schedules, doses and stats
+
+All routes need `Authorization: Bearer <accessToken>` and only address the authenticated user's
+rows; another user's id returns `404`.
+
+| Method and path | Body | Purpose |
+|---|---|---|
+| `GET /api/v1/medicines?limit&offset` | — | Paginated list with each medicine's current schedule |
+| `POST /api/v1/medicines` | `name, strength?, form?, notes?` | Manual entry |
+| `GET /api/v1/medicines/:id` | — | One medicine |
+| `PATCH /api/v1/medicines/:id` | any of the fields above plus `active` | Update |
+| `DELETE /api/v1/medicines/:id` | — | Soft delete; future pending doses are removed, history stays |
+| `PUT /api/v1/medicines/:id/schedule` | `timesOfDay, daysOfWeek, startDate, endDate?, doseText` | Create or replace the schedule |
+| `GET /api/v1/doses?from&to&status&limit&offset` | — | History, newest first |
+| `POST /api/v1/doses/:id/take` | `takenAt?` | Record a dose; idempotent |
+| `POST /api/v1/doses/:id/undo` | — | Back to pending, or missed if the grace period passed |
+| `GET /api/v1/stats/adherence?from&to` | — | Taken, missed, pending counts and adherence percent |
+
+`timesOfDay` are local `HH:mm` values in the account's time zone. `daysOfWeek` are ISO weekdays
+(1 = Monday); an empty list means every day. `startDate` and `endDate` are `YYYY-MM-DD`. Setting a
+schedule generates the next 14 local days of doses; a cron job extends them daily at minute 10.
+Pending doses become missed two hours after their time (`DOSE_MISS_GRACE_MINUTES`). Schedule times
+are converted per date, so DST changes keep the local wall-clock time.
+
+```bash
+curl -X POST http://localhost:4000/api/v1/medicines \
+  -H "Authorization: Bearer <accessToken>" -H "Content-Type: application/json" \
+  -d '{"name":"Amoxicillin","strength":"500 mg","form":"capsule"}'
+
+curl -X PUT http://localhost:4000/api/v1/medicines/<medicineId>/schedule \
+  -H "Authorization: Bearer <accessToken>" -H "Content-Type: application/json" \
+  -d '{"timesOfDay":["08:00","20:00"],"daysOfWeek":[],"startDate":"2026-12-13","doseText":"1 capsule"}'
 ```
 
 Health checks:

@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-13 (Phase 1)
+Updated: 2026-12-13 (Phase 2)
 
 ## Done
 
@@ -45,6 +45,31 @@ Updated: 2026-12-13 (Phase 1)
   `test`, applies committed migrations in a global setup, and truncates between files.
 - CI runs PostgreSQL 18 as a service and the full suite against it.
 
+### Phase 2 — medicines, schedules, doses and stats
+
+- `packages/shared/src/medicine.ts` holds the medicine, schedule, dose, pagination and adherence
+  schemas, plus `isoDateSchema`, `timeOfDaySchema` and `doseStatusSchema`. Tests cover trimming,
+  empty updates, duplicate times, impossible dates, reversed ranges and limits.
+- `apps/api/src/medicines`: create/list/get/update/soft-delete medicines and
+  `PUT /medicines/:id/schedule`. A medicine has at most one live schedule; setting it again replaces
+  the times, discards only future PENDING doses and keeps history.
+- `apps/api/src/doses`: history with `from`, `to`, `status` and pagination; idempotent
+  `POST /doses/:id/take` (a synced `takenAt` wins) and `POST /doses/:id/undo` (PENDING in the grace
+  window, MISSED after it).
+- `DoseGenerationService` fills 14 local days from the account's time zone. Times are converted per
+  calendar date with `@js-temporal/polyfill`, so DST changes keep the wall-clock time, and
+  `skipDuplicates` plus `@@unique([scheduleId, scheduledAt])` make repeated runs harmless.
+- `MissedDoseService` turns PENDING into MISSED after `DOSE_MISS_GRACE_MINUTES` (default 120).
+  `JobsModule` runs generation at minute 10 every hour and the missed check every 10 minutes; both
+  skip in `NODE_ENV=test` so tests stay deterministic.
+- `GET /stats/adherence?from&to` groups DoseEvents by status. Pending doses are excluded from the
+  percentage; an empty denominator reports 0.
+- Deleting a medicine soft-deletes it, retires its schedules and removes future PENDING doses only.
+  Taken and missed rows remain for history.
+- 36 new API tests: medicine CRUD and validation, schedule replacement, DST and end-date generation,
+  missed-dose transitions, take/undo idempotency, adherence maths and cross-user 404s. Shared tests
+  grew from 17 to 36.
+
 ## Verified locally (2026-12-13)
 
 | Check | Command | Result |
@@ -53,9 +78,11 @@ Updated: 2026-12-13 (Phase 1)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 17 shared + 37 api tests (unit + e2e) |
+| Unit tests | `pnpm test` | Pass: 36 shared + 73 api tests (unit + e2e) |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
 | Migration | `pnpm --filter @med/api prisma:deploy` | `20261213070000_init` applied to `med` |
+| Medicines (live) | create → schedule 2 times/day → list doses → take → undo | 28 doses over 14 days; take 200, undo of a past dose became MISSED |
+| Adherence (live) | `GET /stats/adherence` after one take and one undo-to-missed | taken 1, missed 1, pending 26, 50%; delete kept the 2 history rows |
 | Auth (live) | register → `/me` → PATCH → refresh → replay → logout | Registration 201, profile and rename 200, refresh rotated, replayed refresh 401, no-token `/me` 401 |
 | Isolation (live) | User A patches `/me`, then B reads `/me`; A requests `/users/<B>` | B unchanged, A changed, cross-user route 404 |
 | Isolation (tests) | e2e + `UserScope` unit tests | A cannot read/update/delete B's account, medicines or doses; scoped filters exclude B's rows |
@@ -92,12 +119,22 @@ or a hosted database replaces it for normal development.
 - Errors use Nest exceptions with a `code`; the global filter keeps the single
   `{ code, message, details? }` shape from the plan. Unauthorised access is 401, another user's
   resource is 404.
+- One live schedule per medicine. Replacing it deletes future PENDING doses and regenerates; taken
+  and missed rows are never touched, matching section 7 of the plan. There is no separate schedule
+  id route because the clients edit the medicine's schedule as a whole.
+- Dose times are stored as local `HH:mm` and converted per date with Temporal. Disambiguation is
+  Temporal's `compatible`: a nonexistent time moves forward by the DST gap, an ambiguous time picks
+  the earlier instant.
+- `daysOfWeek` uses ISO weekdays (1 = Monday) to match Temporal, and an empty array means every day.
+- The generation window is 14 local days including today (today + 13). Jobs only extend; they never
+  rewrite history. Job bodies are skipped in tests so cron timing cannot race the suite.
+- Adherence excludes PENDING doses from the percentage so the number reflects judged doses only;
+  a range with no judged doses reports 0.
 
 ## Remaining
 
-- Phase 2: medicine and schedule CRUD, dose generation (DST, end dates, no duplicates), missed-dose
-  job, adherence stats, plus tests for all of it.
-- Phase 3 onwards per `PLAN.md` section 10.
+- Phase 3: OCR service, upload, extraction, confirm endpoint and the accuracy report.
+- Phases 4–8 per `PLAN.md` section 10.
 
 ## Known problems
 
@@ -109,6 +146,11 @@ or a hosted database replaces it for normal development.
   reboot, and never point it at real data.
 - Auth endpoints have no rate limiting yet; section 9 puts rate limits in Phase 7. Access tokens
   stay valid until they expire (15 minutes) after logout or a password change, by design.
+- The cron jobs assume one API instance. Running several replicas would duplicate work; the unique
+  constraint makes generation harmless, but Phase 7/8 should add a distributed lock or a single
+  scheduler process for the missed-dose job (it is idempotent too, so the risk is wasted queries).
+- Dose generation catches invalid time zones per user, so one broken account cannot stop the job,
+  but the failure is silent apart from the job-level error log.
 - No OpenAPI document yet (Phase 8 deliverable); the endpoint table in the README is the current
   reference.
 - The mobile app has not run on a real device or emulator yet; only the production Android bundle
