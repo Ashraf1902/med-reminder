@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+export const ENV = Symbol("ENV");
+
+const DEV_ACCESS_SECRET = "dev-only-insecure-access-secret-change-me-please";
+
 export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -8,6 +12,9 @@ export const envSchema = z.object({
   OCR_SERVICE_URL: z.url().default("http://localhost:8000"),
   OCR_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
   DOSE_MISS_GRACE_MINUTES: z.coerce.number().int().positive().default(120),
+  JWT_ACCESS_SECRET: z.string().min(32).default(DEV_ACCESS_SECRET),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
 });
 
 export type Env = z.infer<typeof envSchema>;
@@ -29,5 +36,16 @@ export function loadEnv(source: NodeJS.ProcessEnv): Env {
     );
   }
 
-  return result.data;
+  const env = result.data;
+
+  if (env.NODE_ENV === "production") {
+    if (env.JWT_ACCESS_SECRET === DEV_ACCESS_SECRET) {
+      throw new EnvValidationError(["JWT_ACCESS_SECRET: the development default is not allowed"]);
+    }
+    if (!source.DATABASE_URL) {
+      throw new EnvValidationError(["DATABASE_URL: required in production"]);
+    }
+  }
+
+  return env;
 }

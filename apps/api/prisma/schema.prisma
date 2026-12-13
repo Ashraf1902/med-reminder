@@ -1,0 +1,125 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ScanStatus {
+  PROCESSING
+  READY
+  FAILED
+  CONFIRMED
+}
+
+enum DoseStatus {
+  PENDING
+  TAKEN
+  MISSED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  timezone     String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  refreshTokens RefreshToken[]
+  scans         Scan[]
+  medicines     Medicine[]
+  doseEvents    DoseEvent[]
+}
+
+model RefreshToken {
+  id           String    @id @default(cuid())
+  userId       String
+  tokenHash    String    @unique
+  expiresAt    DateTime  @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  replacedById String?
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Scan {
+  id        String     @id @default(cuid())
+  userId    String
+  imageKey  String
+  status    ScanStatus @default(PROCESSING)
+  rawText   String?
+  fields    Json?
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime   @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model Medicine {
+  id        String    @id @default(cuid())
+  userId    String
+  name      String
+  strength  String?
+  form      String?
+  notes     String?
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt DateTime? @db.Timestamptz(3)
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schedules  Schedule[]
+  doseEvents DoseEvent[]
+
+  @@index([userId, deletedAt])
+}
+
+model Schedule {
+  id         String    @id @default(cuid())
+  medicineId String
+  /// Local "HH:mm" values, interpreted in the user's time zone.
+  timesOfDay String[]
+  /// ISO weekdays, 1 = Monday ... 7 = Sunday. Empty means every day.
+  daysOfWeek Int[]
+  startDate  DateTime  @db.Date
+  endDate    DateTime? @db.Date
+  doseText   String
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt  DateTime? @db.Timestamptz(3)
+
+  medicine   Medicine    @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  doseEvents DoseEvent[]
+
+  @@index([medicineId])
+}
+
+model DoseEvent {
+  id          String     @id @default(cuid())
+  userId      String
+  medicineId  String
+  scheduleId  String
+  scheduledAt DateTime   @db.Timestamptz(3)
+  status      DoseStatus @default(PENDING)
+  takenAt     DateTime?  @db.Timestamptz(3)
+  updatedAt   DateTime   @updatedAt @db.Timestamptz(3)
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  medicine Medicine @relation(fields: [medicineId], references: [id], onDelete: Cascade)
+  schedule Schedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, scheduledAt])
+  @@index([userId, scheduledAt])
+  @@index([status, scheduledAt])
+}

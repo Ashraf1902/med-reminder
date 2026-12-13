@@ -6,6 +6,8 @@ packages:
 onlyBuiltDependencies:
   - argon2
   - esbuild
+  - prisma
+  - "@prisma/engines"
   - sharp
   - unrs-resolver
   - "@tailwindcss/oxide"
