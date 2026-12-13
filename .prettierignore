@@ -1,0 +1,8 @@
+node_modules
+dist
+.next
+.expo
+coverage
+apps/web/next-env.d.ts
+pnpm-lock.yaml
+*.md

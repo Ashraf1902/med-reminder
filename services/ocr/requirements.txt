@@ -1,0 +1,8 @@
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+python-multipart==0.0.34
+
+# Test dependencies (kept in one file while the service has no PaddleOCR yet).
+pytest==9.2.0
+httpx2==2.18.1

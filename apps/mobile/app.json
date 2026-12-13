@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Med Reminder",
+    "slug": "med-reminder",
+    "version": "0.1.0",
+    "scheme": "medreminder",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.example.medreminder"
+    },
+    "android": {
+      "package": "com.example.medreminder"
+    },
+    "web": {
+      "bundler": "metro"
+    }
+  }
+}

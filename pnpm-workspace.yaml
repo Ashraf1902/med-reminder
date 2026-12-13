@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+# pnpm 10 blocks postinstall scripts by default. Only allow the ones we need.
+onlyBuiltDependencies:
+  - argon2
+  - esbuild
+  - sharp
+  - unrs-resolver
+  - "@tailwindcss/oxide"

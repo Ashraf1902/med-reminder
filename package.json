@@ -1,0 +1,33 @@
+{
+  "name": "med-reminder",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Smart medication recognition and reminder system",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22.13.0",
+    "pnpm": ">=10.34.10"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "build:shared": "pnpm --filter @med/shared build",
+    "dev": "pnpm build:shared && pnpm --parallel --filter @med/api --filter @med/web dev",
+    "dev:api": "pnpm build:shared && pnpm --filter @med/api dev",
+    "dev:web": "pnpm build:shared && pnpm --filter @med/web dev",
+    "dev:mobile": "pnpm build:shared && pnpm --filter @med/mobile dev",
+    "lint": "eslint .",
+    "typecheck": "pnpm build:shared && pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  }
+}
