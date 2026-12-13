@@ -4,6 +4,7 @@ import { NestFactory } from "@nestjs/core";
 import { API_PREFIX } from "@med/shared";
 import { AppModule } from "./app.module.js";
 import { ApiExceptionFilter } from "./common/api-exception.filter.js";
+import { CORS_METHODS } from "./config/cors.js";
 import { ENV, type Env } from "./config/env.js";
 
 // Local development only. Production gets its variables from the process environment.
@@ -18,7 +19,7 @@ async function bootstrap(): Promise<void> {
   // The web app is a different origin; only the configured origin may call the API.
   app.enableCors({
     origin: env.WEB_ORIGIN,
-    methods: ["GET", "POST", "PATCH", "DELETE"],
+    methods: [...CORS_METHODS],
     allowedHeaders: ["Authorization", "Content-Type"],
     credentials: true,
     maxAge: 600,

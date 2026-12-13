@@ -12,9 +12,11 @@ session.
 
 ## Status
 
-Phase 3 (OCR) is complete. Accounts, profiles, medicine CRUD, schedules, dose generation with DST
-handling, the missed-dose job and adherence stats exist, plus the private OCR service, scan upload,
-deterministic field extraction, explicit confirmation and the evaluation report.
+Phase 4 (mobile core) is complete. Accounts, profiles, medicine CRUD, schedules, dose generation with
+DST handling, the missed-dose job and adherence stats exist, plus the private OCR service, scan
+upload, deterministic field extraction, explicit confirmation and the evaluation report. The Expo
+app covers sign-in, Today, scan, review, schedule, the medicine list and settings. A physical phone
+was not available; see the mobile section for what was and was not exercised.
 
 | Phase | State |
 |---|---|
@@ -22,7 +24,7 @@ deterministic field extraction, explicit confirmation and the evaluation report.
 | 1 Data and auth | Done |
 | 2 Medicines and schedules | Done |
 | 3 OCR | Done |
-| 4 Mobile core | Not started |
+| 4 Mobile core | Done |
 | 5 Reminders | Not started |
 | 6 Web | Not started |
 | 7 Hardening | Not started |
@@ -167,6 +169,49 @@ owner. The extracted fields are a draft, never a saved medicine by themselves.
 The OCR service is FastAPI + PaddleOCR, runs on the private network and exposes `/health`, `/ready`
 and `POST /ocr`. It reads printed English text only; Arabic is a later stretch goal.
 
+### Mobile app
+
+The Expo Router app in `apps/mobile` covers the mobile requirements:
+
+- **Auth** — register and sign in. Tokens live in the OS keychain (SecureStore) on a phone and in
+  `localStorage` on web. The session paints from the stored user and is checked with `GET /me`;
+  refresh is single-flight, rotates the refresh token, and a rejected refresh ends the session and
+  returns to sign-in.
+- **Today** — doses for the account's local day, take/undo, progress and an empty state that links
+  to scan or manual entry.
+- **Scan** — camera on a phone or photo library on web. The photo uploads to `POST /scans`; nothing
+  is saved from OCR without the review step.
+- **Review** — the private photo, raw OCR text, suggested name/strength/form, editable fields, the
+  explicit "I checked these fields" box, review of several candidates, and the OCR failure path.
+- **Schedule** — one schedule per medicine: up to six local times, ISO weekdays, start and optional
+  end date, and dose text. Dates are typed (`YYYY-MM-DD`) instead of adding another picker
+  dependency.
+- **Medicines** — list, detail, edit schedule, activate/deactivate, delete and manual entry.
+- **Settings** — profile and IANA time zone, privacy notes and sign out.
+
+The API URL comes from `EXPO_PUBLIC_API_URL` (copy `apps/mobile/.env.example`). `localhost` there
+means the device: use the computer's LAN address for a real phone, and `10.0.2.2` for the Android
+emulator. Start it with `pnpm dev:mobile`, then press `w` for the web target.
+
+```bash
+pnpm dev:mobile
+pnpm --filter @med/mobile export:web   # static web build in apps/mobile/dist
+```
+
+Every API response is validated with the shared Zod schemas. The scan photo is not a public URL: the
+app fetches it with the access token and renders an object URL on web or a cached file on a phone.
+No token is ever put in a URL or a log.
+
+**Verified:** typecheck, lint, unit tests and the web export; a full flow in Expo web against the
+real API and PaddleOCR (register → upload → review/edit/confirm → schedule → Today take/undo → list
+→ profile → sign-out/sign-in) and a forced session-expiry redirect. The in-app browser cannot drive
+the operating system's file chooser, so the upload used the same `POST /scans` endpoint from the API
+while the review UI ran in the app.
+
+**Not verified:** a physical Android or iOS phone. Camera and gallery permissions, SecureStore and
+native file paths are covered by the Expo export, the type checker and the client tests, but Phase
+4's "works on a real phone" gate still needs a device run. See `docs/progress.md`.
+
 ### Evaluation
 
 `docs/ocr-evaluation.md` reports name and strength accuracy on 30 made-up prescriptions rendered
@@ -182,6 +227,7 @@ Health checks:
 - API: <http://localhost:4000/api/v1/health>
 - OCR (after starting `services/ocr`): <http://localhost:8000/health>
 - Web: <http://localhost:3000>
+- Expo web: <http://localhost:8081> (press `w` after `pnpm dev:mobile`)
 
 ## Commands
 

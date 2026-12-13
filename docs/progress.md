@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-13 (Phase 3)
+Updated: 2026-12-13 (Phase 4)
 
 ## Done
 
@@ -101,6 +101,46 @@ Updated: 2026-12-13 (Phase 3)
 - Evaluation: 30 locally rendered made-up prescriptions with blur, glare, tilt, low light and JPEG
   noise, scored by `services/ocr/evaluation/run.py`. See `docs/ocr-evaluation.md`.
 
+### Phase 4 — mobile app (auth, scan, review, schedule, list)
+
+- Expo Router app with `(auth)` and `(app)` route groups. The `(app)` layout redirects to `/sign-in`
+  unless the session is signed in; the root layout owns React Query and session bootstrap. Tabs are
+  Today, Medicines, Scan and Settings with text labels only (the default chevron icon is suppressed).
+- Session: tokens and the last user are stored in SecureStore on a phone and `localStorage` on web.
+  The app paints the stored user immediately, then checks `GET /me`. Concurrent 401s share one
+  single-flight refresh; a rejected refresh clears storage, empties the React Query cache and ends
+  the session. Verified by replacing the stored tokens with invalid values and reloading: the app
+  left Today and landed on sign-in.
+- `apps/mobile/lib/api-client.ts` validates every response with the shared Zod schemas. Multipart
+  upload uses a real `File` on web and `{ uri, name, type }` on native. HTTP and transport failures
+  map to `ApiError`; a 401 whose refresh fails becomes `SessionExpiredError`.
+- Screens: Today (doses grouped by local clock time, take/undo, progress), Scan (camera on a phone,
+  photo library on web), Review (private photo, raw OCR text, suggested fields, editable fields,
+  candidate switching, explicit "I checked these fields" box, FAILED and CONFIRMED states), Schedule
+  (create/edit one schedule with validation), Medicines (list, detail, manual add, activate,
+  delete), Settings (profile, IANA time zone, sign out) and the sign-in/sign-up forms.
+- The account time zone decides "today" and every displayed clock time. `todayIsoInZone` and
+  `dayRangeForIso` use Temporal, so DST gap/overlap days produce the correct absolute window and a
+  Cairo dose at 08:00 reads 08:00 on a device in another zone.
+- The scan photo needs the access token, so review fetches it directly: an object URL on web and an
+  authenticated download into the cache on native. The token never appears in an image URL.
+- Two issues surfaced only in the live browser run. The API's CORS methods omitted `PUT`, so saving
+  a schedule failed in a real browser but not in supertest; `CORS_METHODS` is now shared by `main.ts`
+  and the test app and a preflight e2e test covers it. The stats e2e test assumed the generated
+  08:00 dose was outside its 24-hour window, which stopped being true after that clock time; it now
+  deletes generated doses before seeding so it does not depend on the time of day.
+- Mobile tests: 33 Vitest cases for date/time and DST helpers, schedule input building, the API
+  client (refresh single-flight, upload, take/undo), and error copy.
+- Live web flow against the real API and PaddleOCR: register → upload a rendered sample box →
+  READY with `AMOXICILLIN / 500 mg / capsule` and the raw lines → review showed the image and text →
+  form was edited to `Capsule` → confirm saved only that → schedule saved at 21:45 → Today showed
+  the dose → take 200 then undo returned it to pending → medicine list → manual Paracetamol entry
+  (skip schedule) → profile rename persisted through a reload → sign out and sign back in.
+- Not verified on hardware: the in-app browser cannot drive the operating system's file chooser, so
+  the upload used the same `POST /scans` endpoint from the API while the review UI ran in the app.
+  No physical Android or iOS device was available, so the Phase 4 acceptance gate ("full flow works
+  on a real phone") remains open even though the web target, type checker and client tests pass.
+
 ## Verified locally (2026-12-13)
 
 | Check | Command | Result |
@@ -109,8 +149,13 @@ Updated: 2026-12-13 (Phase 3)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 51 shared + 97 api tests (unit + e2e) |
+| Unit tests | `pnpm test` | Pass: 51 shared + 98 api (unit + e2e) + 33 mobile tests |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
+| Mobile export | `pnpm --filter @med/mobile export:web` | Pass, static web build in `apps/mobile/dist` |
+| CORS preflight | `apps/api/test/cors.e2e.test.ts` | 204 for `PUT`, `GET,POST,PUT,PATCH,DELETE` allowed |
+| Mobile flow (web) | register → scan → review/edit/confirm → schedule → Today take/undo → list → profile → sign out/in | Pass against the live API and PaddleOCR; 1 medicine, 1 schedule, 1 dose generated; profile persisted across reload |
+| Session expiry (web) | invalid stored access and refresh tokens, reload | Pass: `/me` 401, refresh 400, session cleared and sign-in shown |
+| Physical phone | — | **Not run**, no Android/iOS device available (see Known problems) |
 | Migration | `pnpm --filter @med/api prisma:deploy` | `20261213070000_init` applied to `med` |
 | Medicines (live) | create → schedule 2 times/day → list doses → take → undo | 28 doses over 14 days; take 200, undo of a past dose became MISSED |
 | Adherence (live) | `GET /stats/adherence` after one take and one undo-to-missed | taken 1, missed 1, pending 26, 50%; delete kept the 2 history rows |
@@ -124,10 +169,10 @@ Updated: 2026-12-13 (Phase 3)
 | Scan flow (live) | real OCR service → `POST /scans` → `GET /scans/:id/image` → confirm | READY with one candidate, 0 medicines before confirm, image 200 `image/jpeg`, confirm created 1 medicine, image 404 and second confirm 409 after |
 | OCR evaluation | `python -m evaluation.run --report ../../docs/ocr-evaluation.md` | Name 30/30, strength 30/30; see `docs/ocr-evaluation.md` |
 
-The Phase 1 database checks ran against portable PostgreSQL 18.2 binaries extracted to
-`%TEMP%\med-pg18`, data in `%TEMP%\med-pgdata`, trust auth on `localhost:5432`, with the
-`med` and `med_test` databases created by hand. That data directory disappears on reboot; Docker
-or a hosted database replaces it for normal development.
+The Phase 1 database checks ran against portable PostgreSQL 18 binaries (18.2 originally, 18.7 for
+the Phase 4 run) extracted to `%TEMP%\med-pg18`, data in `%TEMP%\med-pgdata`, trust auth on
+`localhost:5432`, with the `med` and `med_test` databases created by hand. That data directory
+disappears on reboot; Docker or a hosted database replaces it for normal development.
 
 ## Decisions
 
@@ -183,11 +228,25 @@ or a hosted database replaces it for normal development.
   confirms cannot both succeed; a serialization failure returns 409 and the app can retry.
 - **CI does not install Paddle.** The pytest suite uses a fake engine; `requirements-test.txt`
   keeps the CI job small and fast, while `requirements.txt` pins the real runtime for deployment.
+- **The mobile session is optimistic but checked.** The stored user paints the first screen, then
+  `/me` confirms the access token; refresh is single-flight so a burst of 401s rotates once. A
+  rejected refresh clears the stored blob and ends the app session instead of leaving dead screens.
+- **Tokens never travel in URLs.** The scan photo is fetched with the access token and rendered from
+  an object URL on web or a cached file on a phone, so no signed URL or query token exists.
+- **The mobile client trusts the shared schemas.** Every response is parsed before use; a contract
+  drift shows an error state rather than a half-rendered medicine.
+- **The account time zone owns the day.** Today's range and every clock label use the profile's IANA
+  zone via Temporal, not the phone's current zone, matching how the API generated the doses.
+- **Labels-only tabs and typed dates.** No icon library or native date picker was added in Phase 4;
+  the tab bar uses text labels and schedule dates are validated `YYYY-MM-DD` fields, keeping the
+  dependency surface small.
+- **CORS methods are shared with the test app.** The schedule route is the only `PUT`; keeping one
+  list in `config/cors.ts` means a preflight regression fails a test instead of only a browser.
 
 ## Remaining
 
-- Phase 4: mobile auth, scan, review, schedule, list.
-- Phases 5–8 per `PLAN.md` section 10.
+- Phase 5: notifications, reminder history and the offline queue.
+- Phases 6–8 per `PLAN.md` section 10.
 
 ## Known problems
 
@@ -207,9 +266,9 @@ or a hosted database replaces it for normal development.
   would not see each other's uploads; Phase 8 should move `SCAN_STORAGE_DIR` to object storage or a
   shared volume. A crash between writing the file and the database update can also leave an orphan
   file that the row-based cleanup cannot see.
-- The review screen must fetch `GET /scans/:id/image` with the access token; a plain image URL
-  cannot carry an `Authorization` header. The mobile client should use an authenticated fetch or a
-  short-lived signed URL (not implemented).
+- The review screen must fetch `GET /scans/:id/image` with the access token; the mobile client now
+  does this (object URL on web, cached download on native). A signed URL remains an option if a
+  future target cannot send headers.
 - OCR accuracy is measured on rendered labels, not camera photos (see `docs/ocr-evaluation.md`), and
   the evaluation fixture is synthetic. Real boxes with curved foil, small print and Arabic panels
   will score lower until a private real-photo set is added.
@@ -217,11 +276,14 @@ or a hosted database replaces it for normal development.
   but the failure is silent apart from the job-level error log.
 - No OpenAPI document yet (Phase 8 deliverable); the endpoint table in the README is the current
   reference.
-- The mobile app has not run on a real device or emulator yet; only the production Android bundle
-  was generated. Device checks belong to Phases 4 and 5.
+- The mobile app has not run on a physical Android or iOS device. Expo web was exercised end-to-end
+  against the real API and PaddleOCR, and the web export passes, but camera/gallery permissions,
+  SecureStore and native file paths need a device run to close Phase 4's acceptance gate. The
+  in-app browser also cannot drive the OS file chooser, so R1's picker was verified by the same
+  upload endpoint plus client tests rather than a click-through.
 - `pnpm install` warns that `@react-native/community-cli-plugin@0.88.2` expects
-  `@react-native/metro-config@0.88.2` but found `0.89.0`. Bundling works, but Phase 4 must confirm
-  the Metro toolchain on a device.
+  `@react-native/metro-config@0.88.2` but found `0.89.0`. Bundling works on web; confirm the Metro
+  toolchain on a device.
 - PaddlePaddle 3.3.1 + PaddleOCR 3.8.0 run on Windows with Python 3.13 (cp313 wheel, verified by
   real inference). Linux wheels and the future container image are unverified; pin them when the
   OCR image is built in Phase 8.

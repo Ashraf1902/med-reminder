@@ -67,6 +67,10 @@ async function createMedicineWithSchedule(
   const schedule = await ctx.prisma.schedule.findFirstOrThrow({
     where: { medicineId: medicine.id },
   });
+  // Setting a schedule generates doses for the next 14 days. The stats tests
+  // seed their own rows; without this, today's generated dose lands in the
+  // range whenever the suite runs after that clock time.
+  await ctx.prisma.doseEvent.deleteMany({ where: { medicineId: medicine.id } });
   return { medicine, scheduleId: schedule.id };
 }
 

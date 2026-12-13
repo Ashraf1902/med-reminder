@@ -4,6 +4,7 @@ import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { AppModule } from "../../src/app.module.js";
 import { ApiExceptionFilter } from "../../src/common/api-exception.filter.js";
+import { CORS_METHODS } from "../../src/config/cors.js";
 import { PrismaService } from "../../src/prisma/prisma.service.js";
 
 export interface TestContext {
@@ -18,6 +19,7 @@ export async function createTestApp(): Promise<TestContext> {
 
   app.setGlobalPrefix(API_PREFIX.replace(/^\//, ""));
   app.useGlobalFilters(new ApiExceptionFilter());
+  app.enableCors({ origin: "http://localhost:3000", methods: [...CORS_METHODS] });
   await app.init();
 
   return {
