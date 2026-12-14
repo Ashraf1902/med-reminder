@@ -238,6 +238,39 @@ describe("doses", () => {
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({});
     expect(calls[0]?.init?.method).toBe("POST");
   });
+
+  it("sends the original takenAt and asks the list for one status", async () => {
+    const dose = {
+      id: "dose-1",
+      medicineId: "med-1",
+      medicineName: "Amoxicillin",
+      scheduleId: "sch-1",
+      scheduledAt: "2026-12-13T06:00:00.000Z",
+      status: "TAKEN",
+      takenAt: "2026-12-13T07:00:00.000Z",
+      doseText: "1 capsule",
+    };
+    const { client, calls, setStored } = setup((url) =>
+      url.includes("/doses?")
+        ? json({ items: [dose], total: 1, limit: 200, offset: 0 })
+        : json(dose),
+    );
+    setStored(tokens);
+
+    const page = await client.listDoses(
+      new Date("2026-12-13T00:00:00.000Z"),
+      new Date("2026-12-14T00:00:00.000Z"),
+      "TAKEN",
+    );
+    expect(page.items).toHaveLength(1);
+    expect(calls[0]?.url).toContain("status=TAKEN");
+    expect(calls[0]?.url).toContain("limit=200");
+
+    await client.takeDose("dose-1", "2026-12-13T07:00:00.000Z");
+    expect(JSON.parse(String(calls[1]?.init?.body))).toEqual({
+      takenAt: "2026-12-13T07:00:00.000Z",
+    });
+  });
 });
 
 describe("uploads", () => {

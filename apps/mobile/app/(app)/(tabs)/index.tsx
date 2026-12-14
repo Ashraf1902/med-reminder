@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useFocusEffect, router } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { StyleSheet, Text, View } from "react-native";
@@ -24,6 +24,7 @@ import {
   groupDosesByTime,
   todayIsoInZone,
 } from "../../../lib/forms";
+import { useReminders } from "../../../lib/reminders";
 import { useSession } from "../../../lib/session";
 import { colors, spacing, typography } from "../../../lib/theme";
 
@@ -40,16 +41,40 @@ function greeting(now: Date): string {
 
 export default function TodayScreen() {
   const { client, user } = useSession();
+  const {
+    enableExactAlarms,
+    enableReminders,
+    exactAlarm,
+    openSettings,
+    pendingCount,
+    pendingTakes,
+    permission,
+    recordTake,
+    reminderError,
+    supported,
+    syncNow,
+    truncated,
+    undoTake,
+  } = useReminders();
   const queryClient = useQueryClient();
   const [today, setToday] = useState(() => new Date());
   const [actionError, setActionError] = useState<string | null>(null);
+  const [queuedNotice, setQueuedNotice] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       setToday(new Date());
       void queryClient.invalidateQueries({ queryKey: ["doses"] });
-    }, [queryClient]),
+      void syncNow();
+    }, [queryClient, syncNow]),
   );
+
+  // The "saved on this phone" note should disappear once the queue is empty.
+  useEffect(() => {
+    if (pendingCount === 0) {
+      setQueuedNotice(false);
+    }
+  }, [pendingCount]);
 
   const zone = user?.timezone ?? "UTC";
   const dayKey = todayIsoInZone(zone, today);
@@ -66,9 +91,10 @@ export default function TodayScreen() {
   }, [dosesQuery]);
 
   const take = useMutation({
-    mutationFn: (id: string) => client.takeDose(id),
-    onSuccess: () => {
+    mutationFn: (id: string) => recordTake(id),
+    onSuccess: (result) => {
       setActionError(null);
+      setQueuedNotice(result === "queued");
       void queryClient.invalidateQueries({ queryKey: ["doses"] });
       void queryClient.invalidateQueries({ queryKey: ["stats"] });
     },
@@ -76,9 +102,10 @@ export default function TodayScreen() {
   });
 
   const undo = useMutation({
-    mutationFn: (id: string) => client.undoDose(id),
+    mutationFn: (id: string) => undoTake(id),
     onSuccess: () => {
       setActionError(null);
+      setQueuedNotice(false);
       void queryClient.invalidateQueries({ queryKey: ["doses"] });
       void queryClient.invalidateQueries({ queryKey: ["stats"] });
     },
@@ -87,8 +114,8 @@ export default function TodayScreen() {
 
   const doses = dosesQuery.data?.items ?? [];
   const groups = groupDosesByTime(doses);
-  const taken = doses.filter((dose) => dose.status === "TAKEN").length;
-  const missed = doses.filter((dose) => dose.status === "MISSED").length;
+  const taken = doses.filter((dose) => pendingTakes[dose.id] || dose.status === "TAKEN").length;
+  const missed = doses.filter((dose) => !pendingTakes[dose.id] && dose.status === "MISSED").length;
   const upcoming = doses.length - taken - missed;
 
   if (dosesQuery.isPending) {
@@ -99,7 +126,7 @@ export default function TodayScreen() {
     );
   }
 
-  if (dosesQuery.isError) {
+  if (dosesQuery.isError && !dosesQuery.data) {
     return (
       <Screen>
         <PageHeader eyebrow="Today" title="Your day" />
@@ -131,9 +158,78 @@ export default function TodayScreen() {
         }
       />
 
+      {dosesQuery.isError ? (
+        <Notice tone="warning" title="Offline">
+          Showing the last doses loaded on this device. New doses and changes need a connection.
+        </Notice>
+      ) : null}
+
       {actionError ? (
         <Notice tone="danger" title="Not recorded">
           {actionError}
+        </Notice>
+      ) : null}
+
+      {queuedNotice ? (
+        <Notice tone="warning" title="Saved on this phone">
+          No connection. This dose is queued and will sync when the server is reachable.
+        </Notice>
+      ) : null}
+
+      {reminderError ? (
+        <Notice tone="warning" title="Reminders">
+          {reminderError}
+        </Notice>
+      ) : null}
+
+      {supported && permission.status === "denied" ? (
+        <>
+          <Notice tone="warning" title="Reminders are off">
+            Notifications are blocked, so this app cannot remind you. Turn them on in the system
+            settings for Med Reminder.
+          </Notice>
+          <Button
+            label="Open notification settings"
+            variant="secondary"
+            compact
+            onPress={() => void openSettings()}
+          />
+        </>
+      ) : null}
+
+      {supported && permission.status === "undetermined" ? (
+        <>
+          <Notice tone="info" title="Turn on reminders">
+            Local reminders work without a connection. The lock screen hides medicine names unless
+            you turn that on in Settings.
+          </Notice>
+          <Button
+            label="Enable reminders"
+            variant="secondary"
+            compact
+            onPress={() => void enableReminders()}
+          />
+        </>
+      ) : null}
+
+      {supported && permission.status === "granted" && exactAlarm === "denied" ? (
+        <>
+          <Notice tone="warning" title="Reminders may arrive late">
+            Android needs exact-alarm access to deliver dose reminders on time. Allow alarms and
+            reminders for Med Reminder.
+          </Notice>
+          <Button
+            label="Allow exact alarms"
+            variant="secondary"
+            compact
+            onPress={() => void enableExactAlarms()}
+          />
+        </>
+      ) : null}
+
+      {truncated ? (
+        <Notice tone="warning" title="Reminder queue is full">
+          More than 60 upcoming dose times. Open the app after a dose to schedule the next ones.
         </Notice>
       ) : null}
 
@@ -185,6 +281,7 @@ export default function TodayScreen() {
                 key={dose.id}
                 dose={dose}
                 zone={zone}
+                queuedAt={pendingTakes[dose.id]}
                 busy={
                   (take.isPending && take.variables === dose.id) ||
                   (undo.isPending && undo.variables === dose.id)
@@ -209,18 +306,20 @@ function DoseCard({
   dose,
   zone,
   busy,
+  queuedAt,
   onTake,
   onUndo,
 }: {
   dose: Dose;
   zone: string;
   busy: boolean;
+  queuedAt?: string;
   onTake: () => void;
   onUndo: () => void;
 }) {
-  const status = doseStatusLabel(dose.status, new Date(), dose.scheduledAt);
-  const tone =
-    status.tone === "success" ? "success" : status.tone === "danger" ? "danger" : "neutral";
+  const status = queuedAt
+    ? { label: "Waiting to sync", tone: "warning" as const }
+    : doseStatusLabel(dose.status, new Date(), dose.scheduledAt);
 
   return (
     <Card>
@@ -229,14 +328,18 @@ function DoseCard({
           <Text style={styles.medicine}>{dose.medicineName}</Text>
           <Text style={styles.doseText}>{dose.doseText}</Text>
         </View>
-        <StatusPill label={status.label} tone={tone} />
+        <StatusPill label={status.label} tone={status.tone} />
       </View>
       <View style={styles.doseFoot}>
         <Text style={styles.time}>
           {formatClock(dose.scheduledAt, "en-GB", zone)}
-          {dose.takenAt ? ` · taken ${formatClock(dose.takenAt, "en-GB", zone)}` : ""}
+          {queuedAt
+            ? ` · saved ${formatClock(queuedAt, "en-GB", zone)}`
+            : dose.takenAt
+              ? ` · taken ${formatClock(dose.takenAt, "en-GB", zone)}`
+              : ""}
         </Text>
-        {dose.status === "TAKEN" ? (
+        {dose.status === "TAKEN" || queuedAt ? (
           <Button label="Undo" variant="secondary" compact loading={busy} onPress={onUndo} />
         ) : (
           <Button

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { router } from "expo-router";
 import Constants from "expo-constants";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Switch, Text, View } from "react-native";
 import { SAFETY_NOTICE, updateMeSchema } from "@med/shared";
 import {
   Button,
@@ -16,12 +16,43 @@ import {
 } from "../../../components/ui";
 import { confirmAction } from "../../../lib/confirm";
 import { describeError } from "../../../lib/errors";
+import { useReminders } from "../../../lib/reminders";
 import { useSession } from "../../../lib/session";
 import { colors, spacing, typography } from "../../../lib/theme";
 import { fieldErrors } from "../../../lib/validation";
 
+function permissionLabel(status: string): string {
+  if (status === "granted") {
+    return "On";
+  }
+  if (status === "denied") {
+    return "Blocked by the system";
+  }
+  if (status === "unsupported") {
+    return "Phone app only";
+  }
+  return "Not enabled";
+}
+
 export default function SettingsScreen() {
   const { client, user, updateUser, signOut } = useSession();
+  const {
+    dueCount,
+    enableExactAlarms,
+    enableReminders,
+    exactAlarm,
+    openSettings,
+    pendingCount,
+    permission,
+    reminderError,
+    scheduledCount,
+    setShowMedicineName,
+    showMedicineName,
+    supported,
+    syncNow,
+    syncing,
+    truncated,
+  } = useReminders();
   const [name, setName] = useState(user?.name ?? "");
   const [timezone, setTimezone] = useState(user?.timezone ?? "UTC");
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -117,6 +148,104 @@ export default function SettingsScreen() {
         <Button label="Save profile" onPress={submit} loading={save.isPending} />
       </View>
 
+      <SectionTitle>Reminders</SectionTitle>
+
+      {!supported ? (
+        <Notice tone="info" title="Reminders run on the phone app">
+          The web preview cannot schedule notifications. Sign in on the Android or iOS build to get
+          local dose reminders.
+        </Notice>
+      ) : (
+        <Card>
+          <KeyValue label="Notifications" value={permissionLabel(permission.status)} />
+          <KeyValue
+            label="Scheduled ahead"
+            value={`${scheduledCount} notification${scheduledCount === 1 ? "" : "s"} for ${dueCount} upcoming dose${dueCount === 1 ? "" : "s"}`}
+          />
+
+          {permission.status === "undetermined" ? (
+            <Button
+              label="Enable reminders"
+              variant="secondary"
+              onPress={() => void enableReminders()}
+            />
+          ) : null}
+          {permission.status === "denied" ? (
+            <Button
+              label="Open notification settings"
+              variant="secondary"
+              onPress={() => void openSettings()}
+            />
+          ) : null}
+
+          {exactAlarm !== "unsupported" ? (
+            <>
+              <KeyValue
+                label="Exact alarms"
+                value={exactAlarm === "granted" ? "Allowed" : "Not allowed"}
+              />
+              {exactAlarm === "denied" ? (
+                <>
+                  <Text style={styles.body}>
+                    Android may deliver reminders late without exact-alarm access. Allow alarms and
+                    reminders for Med Reminder.
+                  </Text>
+                  <Button
+                    label="Allow exact alarms"
+                    variant="secondary"
+                    onPress={() => void enableExactAlarms()}
+                  />
+                </>
+              ) : null}
+            </>
+          ) : null}
+
+          <View style={styles.switchRow}>
+            <View style={styles.switchText}>
+              <Text style={styles.switchLabel}>Medicine name on the lock screen</Text>
+              <Text style={styles.body}>
+                Off by default. When off, reminders say only the dose and time, so someone holding
+                your phone cannot read your medicine names.
+              </Text>
+            </View>
+            <Switch
+              accessibilityLabel="Show medicine name on the lock screen"
+              value={showMedicineName}
+              onValueChange={(value) => void setShowMedicineName(value)}
+            />
+          </View>
+
+          {truncated ? (
+            <Text style={styles.body}>
+              More than 60 upcoming dose times. Only the nearest 60 are scheduled; open the app
+              after a dose to add the next ones.
+            </Text>
+          ) : null}
+
+          {reminderError ? (
+            <Notice tone="warning" title="Reminders">
+              {reminderError}
+            </Notice>
+          ) : null}
+        </Card>
+      )}
+
+      {pendingCount > 0 ? (
+        <Card tone="muted">
+          <Text style={styles.body}>
+            {pendingCount} dose {pendingCount === 1 ? "action is" : "actions are"} saved on this
+            device and not on the server yet. They sync automatically when the server is reachable.
+          </Text>
+          <Button
+            label="Sync now"
+            variant="secondary"
+            compact
+            loading={syncing}
+            onPress={() => void syncNow()}
+          />
+        </Card>
+      ) : null}
+
       <SectionTitle>Your data</SectionTitle>
       <Card tone="muted">
         <Text style={styles.body}>
@@ -140,6 +269,14 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   form: { gap: spacing.lg },
   body: { fontSize: typography.small, lineHeight: 22, color: colors.inkMuted },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing.md,
+  },
+  switchText: { flex: 1, gap: spacing.xs },
+  switchLabel: { fontSize: typography.small, fontWeight: "700", color: colors.ink },
   version: {
     fontSize: typography.caption,
     color: colors.inkSoft,

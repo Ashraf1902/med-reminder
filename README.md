@@ -12,11 +12,13 @@ session.
 
 ## Status
 
-Phase 4 (mobile core) is complete. Accounts, profiles, medicine CRUD, schedules, dose generation with
-DST handling, the missed-dose job and adherence stats exist, plus the private OCR service, scan
-upload, deterministic field extraction, explicit confirmation and the evaluation report. The Expo
-app covers sign-in, Today, scan, review, schedule, the medicine list and settings. A physical phone
-was not available; see the mobile section for what was and was not exercised.
+Phase 5 (reminders) is implemented: local notifications with a nearest-60 queue, Taken/Open
+actions, a private lock screen, Android exact-alarm checks, dose history and an SQLite-backed offline
+"Taken" queue. Accounts, profiles, medicine CRUD, schedules, dose generation with DST handling, the
+missed-dose job and adherence stats exist, plus the private OCR service, scan upload, deterministic
+field extraction, explicit confirmation and the evaluation report. The Expo app covers sign-in,
+Today, scan, review, schedule, the medicine list, history and settings. A physical phone was not
+available; see the mobile section for what was and was not exercised.
 
 | Phase | State |
 |---|---|
@@ -24,8 +26,8 @@ was not available; see the mobile section for what was and was not exercised.
 | 1 Data and auth | Done |
 | 2 Medicines and schedules | Done |
 | 3 OCR | Done |
-| 4 Mobile core | Done |
-| 5 Reminders | Not started |
+| 4 Mobile core | Done (phone gate open) |
+| 5 Reminders | Done in code (device gate open) |
 | 6 Web | Not started |
 | 7 Hardening | Not started |
 | 8 Release | Not started |
@@ -187,7 +189,25 @@ The Expo Router app in `apps/mobile` covers the mobile requirements:
   end date, and dose text. Dates are typed (`YYYY-MM-DD`) instead of adding another picker
   dependency.
 - **Medicines** — list, detail, edit schedule, activate/deactivate, delete and manual entry.
-- **Settings** — profile and IANA time zone, privacy notes and sign out.
+- **History** — 7- or 30-day range and All/Taken/Missed/Pending filters, grouped by account-local day;
+  a take that is still queued shows "Waiting to sync".
+- **Reminders** — local phone notifications for the nearest 60 upcoming dose times, merged when two
+  doses fall in the same minute. Bodies hide the medicine name unless Settings opts in; the actions
+  are Taken and Open. Permission denial and Android exact-alarm denial both show a warning with a
+  shortcut to the system setting. The queue refills on app open, after a dose change and after a
+  sync.
+- **Offline** — a Taken tap without a connection is stored in SQLite with the tap time and replayed
+  on the next connection. A synced take overrides a MISSED dose on the server. The web preview uses
+  `localStorage` for the same queue.
+- **Settings** — profile and IANA time zone, reminder status and counts, lock-screen name switch
+  (off by default), sync state, privacy notes and sign out.
+
+Local reminders are scheduled by the phone app; the web preview cannot show them. The nearest 60
+dose times are kept (iOS allows 64 pending requests), and doses in the same minute share one
+notification. Opening the app, changing a schedule or syncing refills the queue. On Android 12+ the
+app declares `SCHEDULE_EXACT_ALARM`, asks for exact-alarm access and warns when it is denied;
+delivery falls back to best-effort without it. Reminder text hides the medicine name unless the
+Settings switch is on.
 
 The API URL comes from `EXPO_PUBLIC_API_URL` (copy `apps/mobile/.env.example`). `localhost` there
 means the device: use the computer's LAN address for a real phone, and `10.0.2.2` for the Android
@@ -202,15 +222,19 @@ Every API response is validated with the shared Zod schemas. The scan photo is n
 app fetches it with the access token and renders an object URL on web or a cached file on a phone.
 No token is ever put in a URL or a log.
 
-**Verified:** typecheck, lint, unit tests and the web export; a full flow in Expo web against the
-real API and PaddleOCR (register → upload → review/edit/confirm → schedule → Today take/undo → list
-→ profile → sign-out/sign-in) and a forced session-expiry redirect. The in-app browser cannot drive
-the operating system's file chooser, so the upload used the same `POST /scans` endpoint from the API
-while the review UI ran in the app.
+**Verified:** typecheck, lint, unit tests and the web, Android and iOS exports; a full flow in Expo
+web against the real API and PaddleOCR (register → upload → review/edit/confirm → schedule → Today
+take/undo → list → profile → sign-out/sign-in), a forced session-expiry redirect, the History filters,
+and the offline queue (stop the API → Mark taken → card says "Waiting to sync" → offline undo → Mark
+taken again → restart the API → Sync now replays the original tap time and stores TAKEN). The
+in-app browser cannot drive the operating system's file chooser, so the upload used the same
+`POST /scans` endpoint from the API while the review UI ran in the app. Expo web cannot schedule
+notifications; Settings says so instead of faking it.
 
-**Not verified:** a physical Android or iOS phone. Camera and gallery permissions, SecureStore and
-native file paths are covered by the Expo export, the type checker and the client tests, but Phase
-4's "works on a real phone" gate still needs a device run. See `docs/progress.md`.
+**Not verified:** a physical Android or iOS phone. Camera, SecureStore, notification delivery, the
+Taken/Open actions, the iOS queue cap, Android exact alarms and section 7's reboot/battery-saver/
+timezone tests all need hardware. Phase 4's "works on a real phone" gate and Phase 5's device gate
+therefore stay open even though the bundles, types and client tests pass. See `docs/progress.md`.
 
 ### Evaluation
 
@@ -264,6 +288,8 @@ docs/           Progress, architecture, OCR evaluation, test report
 - Schedules and doses are typed by the user; the app never guesses them.
 - No real patient data in code, tests, seeds, screenshots or demos.
 - OCR text, medicine names, passwords and tokens are never logged.
+- Lock-screen reminders hide the medicine name unless the user opts in.
+- Offline dose actions keep only the dose id and tap time on the device.
 - Photos are deleted after confirmation, and unconfirmed scans after 24 hours.
 
 ## Troubleshooting

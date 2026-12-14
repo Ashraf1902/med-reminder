@@ -17,7 +17,9 @@
           "cameraPermission": "Med Reminder uses the camera to photograph a medicine box for scanning.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-sqlite",
+      "expo-notifications"
     ],
     "experiments": {
       "typedRoutes": true
@@ -32,7 +34,8 @@
       }
     },
     "android": {
-      "package": "com.example.medreminder"
+      "package": "com.example.medreminder",
+      "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"]
     },
     "web": {
       "bundler": "metro"

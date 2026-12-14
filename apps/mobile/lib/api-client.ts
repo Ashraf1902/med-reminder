@@ -88,8 +88,8 @@ export interface ApiClient {
   updateMedicine(id: string, input: UpdateMedicineInput): Promise<Medicine>;
   deleteMedicine(id: string): Promise<void>;
   setSchedule(id: string, input: ScheduleInput): Promise<Medicine>;
-  listDoses(from: Date, to: Date): Promise<PaginatedDoses>;
-  takeDose(id: string): Promise<Dose>;
+  listDoses(from: Date, to: Date, status?: Dose["status"]): Promise<PaginatedDoses>;
+  takeDose(id: string, takenAt?: string): Promise<Dose>;
   undoDose(id: string): Promise<Dose>;
   createScan(photo: ScanPhoto): Promise<Scan>;
   getScan(id: string): Promise<Scan>;
@@ -314,17 +314,17 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         body: input,
         schema: medicineSchema,
       }),
-    listDoses: (from, to) =>
+    listDoses: (from, to, status) =>
       request(
         `/doses?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(
           to.toISOString(),
-        )}&limit=200`,
+        )}&limit=200${status ? `&status=${status}` : ""}`,
         { schema: paginatedDosesSchema },
       ),
-    takeDose: (id) =>
+    takeDose: (id, takenAt) =>
       request(`/doses/${encodeURIComponent(id)}/take`, {
         method: "POST",
-        body: {},
+        body: takenAt ? { takenAt } : {},
         schema: doseSchema,
       }),
     undoDose: (id) =>

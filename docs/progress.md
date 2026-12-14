@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-13 (Phase 4)
+Updated: 2026-12-14 (Phase 5)
 
 ## Done
 
@@ -141,7 +141,44 @@ Updated: 2026-12-13 (Phase 4)
   No physical Android or iOS device was available, so the Phase 4 acceptance gate ("full flow works
   on a real phone") remains open even though the web target, type checker and client tests pass.
 
-## Verified locally (2026-12-13)
+### Phase 5 — reminders, history and the offline queue
+
+- `lib/notification-plan.ts` is a pure planner. It keeps only future PENDING doses, skips doses the
+  user already marked taken offline, sorts them, merges doses that fall in the same minute into one
+  notification, caps the queue at 60 (iOS keeps 64 pending requests), and builds the body from the
+  account time zone. Lock-screen copy shows the dose text and time but **not** the medicine name
+  unless the user opts in.
+- `lib/reminder-notifications.ts` wraps expo-notifications behind guarded calls: foreground handler,
+  a `Taken` / `Open` category, an Android high-importance private channel, permission read/request,
+  date triggers with `alarmClock` delivery on Android, cancellation limited to the `dose:` prefix,
+  the system-settings link, and the cold-start notification response.
+- Android 12+ exact alarms: the app declares `SCHEDULE_EXACT_ALARM`, reads
+  `getExactAlarmPermissionsAsync`, offers a settings prompt through
+  `requestExactAlarmPermissionsAsync`, and warns on Today when access is denied.
+- `lib/reminders.tsx` owns state for the signed-in app. It queries the next 14 days of PENDING doses,
+  refills the nearest 60 on app open, after a dose change, after a sync or when the privacy setting
+  changes, refreshes permission and the queue when the app becomes active, records the notification
+  action, and cancels every dose notification on sign-out/unmount.
+- `lib/offline-queue.ts` queues a taken dose by id and the tap instant, replaces a duplicate, replays
+  in order and keeps the unsent entries after a network, `401` or server failure. A `400`, `404` or
+  `410` is dropped because it can never succeed. The API already turns a MISSED dose into TAKEN when
+  a valid past `takenAt` arrives; a new e2e test covers that exact sync.
+- Device storage is split by platform. A phone uses SQLite (`device-storage.native.ts`, expo-sqlite,
+  one row per user/dose); the web preview uses `localStorage` (`device-storage.ts`). Metro could not
+  bundle expo-sqlite's wasm worker into the web export, and a platform split keeps the phone-only
+  import out of the browser bundle entirely.
+- History tab: 7- or 30-day range, All/Taken/Missed/Pending filters, newest-day-first grouping and
+  clock labels in the account zone. It refetches on focus, so a take or a sync on Today is visible
+  when the tab is opened. A queued take reads "Waiting to sync" until the server accepts it.
+  Settings gained notification status, scheduled/upcoming counts, the lock-screen name switch
+  (off by default), exact-alarm status and a queue count with "Sync now".
+- The web target has no local notifications. It says so in Settings instead of pretending to
+  schedule, while the offline queue and history work there and were exercised in the browser.
+- Mobile tests grew from 33 to 55: planner (including offline-taken suppression), queue
+  replay/partial failure, history ranges and grouping,
+  plus the API client's `takenAt` and status-filter arguments.
+
+## Verified locally (2026-12-13 to 2026-12-14)
 
 | Check | Command | Result |
 |---|---|---|
@@ -149,13 +186,20 @@ Updated: 2026-12-13 (Phase 4)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 51 shared + 98 api (unit + e2e) + 33 mobile tests |
+| Unit tests | `pnpm test` | Pass: 51 shared + 99 api (unit + e2e) + 55 mobile tests |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
-| Mobile export | `pnpm --filter @med/mobile export:web` | Pass, static web build in `apps/mobile/dist` |
+| Mobile export | `expo export --platform web / android / ios` | Pass, Metro resolves the platform storage split and expo-notifications |
 | CORS preflight | `apps/api/test/cors.e2e.test.ts` | 204 for `PUT`, `GET,POST,PUT,PATCH,DELETE` allowed |
 | Mobile flow (web) | register → scan → review/edit/confirm → schedule → Today take/undo → list → profile → sign out/in | Pass against the live API and PaddleOCR; 1 medicine, 1 schedule, 1 dose generated; profile persisted across reload |
 | Session expiry (web) | invalid stored access and refresh tokens, reload | Pass: `/me` 401, refresh 400, session cleared and sign-in shown |
+| History (web) | 7/30-day range, All/Taken/Missed/Pending filters, day groups | Pass: 2 doses grouped Today/Yesterday, Taken filter showed 1 dose, Missed showed the empty state |
+| History offline (web) | load History, stop API, leave and reopen the tab | Pass: "Offline" notice above the last rows loaded; retries exhausted after a few seconds |
+| History queue label (web) | stop API → Mark taken → open History | Pass: row shows "Saved on this phone at …" and "Waiting to sync"; Sync now after restart made it "Taken at …" |
+| Offline queue (web) | stop API → Mark taken → undo offline → Mark taken → restart API → Sync now | Pass: queue stored `{doseId,takenAt}`, card showed "Waiting to sync", offline undo cleared it, sync replayed the original 02:26 take and the API stored TAKEN |
+| Offline cache (web) | stop API with Today loaded, refetch fails | Pass: last doses stay visible behind an "Offline" notice instead of an error page (fixed after the first run exposed the error page) |
+| Reminders (web) | open Settings | Pass: "Reminders run on the phone app" notice; no notification code executes in the browser |
 | Physical phone | — | **Not run**, no Android/iOS device available (see Known problems) |
+| Notification device tests | reboot, app closed, battery saver, timezone change | **Not run**, no device; permission/exact-alarm UI and bundles are the current evidence |
 | Migration | `pnpm --filter @med/api prisma:deploy` | `20261213070000_init` applied to `med` |
 | Medicines (live) | create → schedule 2 times/day → list doses → take → undo | 28 doses over 14 days; take 200, undo of a past dose became MISSED |
 | Adherence (live) | `GET /stats/adherence` after one take and one undo-to-missed | taken 1, missed 1, pending 26, 50%; delete kept the 2 history rows |
@@ -242,11 +286,33 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   dependency surface small.
 - **CORS methods are shared with the test app.** The schedule route is the only `PUT`; keeping one
   list in `config/cors.ts` means a preflight regression fails a test instead of only a browser.
+- **The phone schedules the nearest 60 dose times.** Doses in the same minute are merged and the
+  planner is pure, so the iOS 64-request budget and the merge rule are tested in Vitest rather than
+  discovered on a device. "Open the app" is the refill mechanism when more than 60 times are queued.
+- **The lock screen is private by default.** Reminder bodies contain the dose text and time only;
+  medicine names require an explicit opt-in stored on the device. Notification `data` carries dose
+  ids, which the lock screen does not render.
+- **The Taken action opens the app.** expo-notifications has no background task that could replay a
+  notification action while the process is killed, so a background "Taken" could silently do
+  nothing. Opening the app guarantees the take is recorded (or queued offline).
+- **The offline queue stores the tap time, not the sync time.** A queued take sends its original
+  `takenAt`; the API accepts a valid past instant and overrides MISSED. Permanent rejections
+  (`400/404/410`) are dropped, while a network, `401` or server failure keeps the rest for later.
+- **Storage is platform-split.** expo-sqlite is used on the phone; the web preview uses
+  `localStorage`. Metro's web export cannot resolve expo-sqlite's wasm worker, and the split keeps
+  the phone-only import out of the web bundle while preserving the same queue logic on both.
+- **Android exact alarms are a first-class check.** Android 12+ can defer alarms; the app declares
+  `SCHEDULE_EXACT_ALARM`, uses `alarmClock` delivery, reads the permission and offers the system
+  prompt instead of assuming reminders are exact.
+- **The web preview says notifications are unsupported.** It does not fake a reminder or hide the
+  limitation; the same screen still demonstrates history and the offline queue.
 
 ## Remaining
 
-- Phase 5: notifications, reminder history and the offline queue.
-- Phases 6–8 per `PLAN.md` section 10.
+- Phase 5 source and tests are complete; its device acceptance gate (section 7) is still open because
+  no physical Android or iOS device was available.
+- Phase 6: web dashboard.
+- Phases 7–8 per `PLAN.md` section 10.
 
 ## Known problems
 
@@ -277,10 +343,27 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
 - No OpenAPI document yet (Phase 8 deliverable); the endpoint table in the README is the current
   reference.
 - The mobile app has not run on a physical Android or iOS device. Expo web was exercised end-to-end
-  against the real API and PaddleOCR, and the web export passes, but camera/gallery permissions,
-  SecureStore and native file paths need a device run to close Phase 4's acceptance gate. The
-  in-app browser also cannot drive the OS file chooser, so R1's picker was verified by the same
-  upload endpoint plus client tests rather than a click-through.
+  against the real API and PaddleOCR, and the web, Android and iOS exports pass, but camera/gallery
+  permissions, SecureStore and native file paths need a device run to close Phase 4's acceptance
+  gate. The in-app browser also cannot drive the OS file chooser, so R1's picker was verified by the
+  same upload endpoint plus client tests rather than a click-through.
+- **No notification has ever fired on a device.** Phase 5's gate (section 7: reboot, app closed,
+  battery saver, timezone change) cannot be closed here. The planner, queue, permission reads and
+  bundles are tested, but delivery timing, the Taken/Open actions, the iOS 64-request cap, the
+  Android channel and cold-start handling need Android and iOS hardware. Do not present Phase 5 as
+  device-verified.
+- The nearest-60 schedule is built from a network fetch. If the app is opened offline, it keeps the
+  notifications already scheduled but cannot add later ones until a successful fetch; the 14-day
+  generation window assumes the app is opened within that time.
+- Android exact alarms remain user-controlled. Without `SCHEDULE_EXACT_ALARM` access (Android 14
+  denies it by default), Android falls back to best-effort delivery, and aggressive OEM battery
+  managers may defer reminders further. The UI warns and offers the system prompt, but this was not
+  exercised on hardware.
+- Reminders are local to one phone. A second device, a reinstall or a cleared app store loses the
+  scheduled queue until the app is opened and refills it; there is no server push in Phase 5.
+- The queue is deleted on confirm, but a queued take is intentionally kept after sign-out under the
+  old user's storage key so an expired session does not lose the action. On a shared phone this
+  leaves dose ids and tap times in app-private storage; a future privacy pass may expire them.
 - `pnpm install` warns that `@react-native/community-cli-plugin@0.88.2` expects
   `@react-native/metro-config@0.88.2` but found `0.89.0`. Bundling works on web; confirm the Metro
   toolchain on a device.

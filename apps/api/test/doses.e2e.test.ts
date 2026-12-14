@@ -208,6 +208,40 @@ describe("POST /doses/:id/take", () => {
       .expect(400);
   });
 
+  it("turns a MISSED dose TAKEN when an offline take syncs late", async () => {
+    const auth = await registerUser(ctx.app);
+    const { medicine, scheduleId } = await scheduleMedicine(
+      auth.tokens.accessToken,
+      auth.user.timezone,
+    );
+    const scheduledAt = new Date(Date.now() - 3 * 60 * 60_000);
+    const missed = await ctx.prisma.doseEvent.create({
+      data: {
+        userId: auth.user.id,
+        medicineId: medicine.id,
+        scheduleId,
+        scheduledAt,
+        status: "MISSED",
+      },
+    });
+    const takenAt = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
+
+    const response = await request(ctx.app.getHttpServer())
+      .post(`${API_PREFIX}/doses/${missed.id}/take`)
+      .set("Authorization", bearer(auth.tokens.accessToken))
+      .send({ takenAt })
+      .expect(200);
+
+    expect(response.body).toMatchObject({
+      id: missed.id,
+      status: "TAKEN",
+      takenAt,
+    });
+    const stored = await ctx.prisma.doseEvent.findUniqueOrThrow({ where: { id: missed.id } });
+    expect(stored.status).toBe("TAKEN");
+    expect(stored.takenAt?.toISOString()).toBe(takenAt);
+  });
+
   it("cannot take another user's dose", async () => {
     const a = await registerUser(ctx.app, { email: "take-a@example.com" });
     const b = await registerUser(ctx.app, { email: "take-b@example.com" });

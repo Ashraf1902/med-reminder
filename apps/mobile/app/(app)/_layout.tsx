@@ -1,5 +1,6 @@
 import { Redirect, Stack } from "expo-router";
 import { LoadingState, Screen } from "../../components/ui";
+import { RemindersProvider } from "../../lib/reminders";
 import { useSession } from "../../lib/session";
 import { colors } from "../../lib/theme";
 
@@ -18,11 +19,13 @@ export default function AppLayout() {
   }
 
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: colors.background },
-      }}
-    />
+    <RemindersProvider>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.background },
+        }}
+      />
+    </RemindersProvider>
   );
 }
