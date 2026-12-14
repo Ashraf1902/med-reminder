@@ -99,6 +99,11 @@ describe("doseListQuerySchema", () => {
   it("rejects a limit over the cap", () => {
     expect(doseListQuerySchema.safeParse({ limit: "500" }).success).toBe(false);
   });
+
+  it("accepts a medicine filter and rejects an empty id", () => {
+    expect(doseListQuerySchema.parse({ medicineId: "med-1" }).medicineId).toBe("med-1");
+    expect(doseListQuerySchema.safeParse({ medicineId: "" }).success).toBe(false);
+  });
 });
 
 describe("takeDoseSchema", () => {

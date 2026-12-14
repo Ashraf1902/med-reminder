@@ -20,6 +20,7 @@ export class DosesService {
     const where = {
       userId,
       ...(query.status ? { status: query.status } : {}),
+      ...(query.medicineId ? { medicineId: query.medicineId } : {}),
       ...(query.from || query.to
         ? {
             scheduledAt: {

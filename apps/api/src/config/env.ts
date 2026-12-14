@@ -7,7 +7,18 @@ const DEV_ACCESS_SECRET = "dev-only-insecure-access-secret-change-me-please";
 export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
-  WEB_ORIGIN: z.url().default("http://localhost:3000"),
+  WEB_ORIGIN: z
+    .string()
+    .min(1)
+    .default("http://localhost:3000")
+    // A comma-separated allow-list: the dashboard and the Expo web preview.
+    .transform((value) =>
+      value
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+    )
+    .pipe(z.array(z.url()).min(1)),
   DATABASE_URL: z.string().min(1).default("postgresql://med:med@localhost:5432/med?schema=public"),
   OCR_SERVICE_URL: z.url().default("http://localhost:8000"),
   OCR_SERVICE_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),

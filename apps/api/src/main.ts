@@ -16,7 +16,8 @@ async function bootstrap(): Promise<void> {
 
   app.setGlobalPrefix(API_PREFIX.replace(/^\//, ""));
   app.useGlobalFilters(new ApiExceptionFilter());
-  // The web app is a different origin; only the configured origin may call the API.
+  // Only the configured origins may call the API; the list covers the web
+  // dashboard and the Expo web preview during development.
   app.enableCors({
     origin: env.WEB_ORIGIN,
     methods: [...CORS_METHODS],

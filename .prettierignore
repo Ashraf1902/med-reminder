@@ -3,6 +3,9 @@ dist
 .next
 .expo
 coverage
+test-results
+playwright-report
+blob-report
 apps/web/next-env.d.ts
 pnpm-lock.yaml
 *.md

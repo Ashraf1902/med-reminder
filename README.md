@@ -12,13 +12,13 @@ session.
 
 ## Status
 
-Phase 5 (reminders) is implemented: local notifications with a nearest-60 queue, Taken/Open
-actions, a private lock screen, Android exact-alarm checks, dose history and an SQLite-backed offline
-"Taken" queue. Accounts, profiles, medicine CRUD, schedules, dose generation with DST handling, the
-missed-dose job and adherence stats exist, plus the private OCR service, scan upload, deterministic
-field extraction, explicit confirmation and the evaluation report. The Expo app covers sign-in,
-Today, scan, review, schedule, the medicine list, history and settings. A physical phone was not
-available; see the mobile section for what was and was not exercised.
+Phase 6 (web dashboard) is complete: a Next.js dashboard for login, the day's doses, 7- and 30-day
+adherence, medicine CRUD and schedules, filtered history, profile and password settings, with
+loading, empty, error and offline states. A Playwright flow covers R9 (manage medicines) and R10
+(taken and missed doses). Phases 0–5 remain as before: accounts, medicine CRUD, schedules, dose
+generation with DST handling, the missed-dose job and adherence stats, the private OCR service, the
+Expo app with scan/review/schedule, local reminders, History and the offline take queue. A physical
+phone was not available; see the mobile section for what was and was not exercised.
 
 | Phase | State |
 |---|---|
@@ -28,7 +28,7 @@ available; see the mobile section for what was and was not exercised.
 | 3 OCR | Done |
 | 4 Mobile core | Done (phone gate open) |
 | 5 Reminders | Done in code (device gate open) |
-| 6 Web | Not started |
+| 6 Web | Done (Playwright R9/R10 pass) |
 | 7 Hardening | Not started |
 | 8 Release | Not started |
 
@@ -70,7 +70,18 @@ pnpm dev:mobile   # Expo dev server on :8081
 
 # 7. Verify everything the way CI does
 pnpm verify
+
+# 8. Browser flow for the dashboard (R9, R10). The config starts the API and
+#    Next dev servers when they are not already running.
+pnpm --filter @med/web test:e2e:install   # first run only
+pnpm test:e2e
 ```
+
+`pnpm test:e2e` expects PostgreSQL and the root `.env`. It uses the API URL from
+`E2E_API_URL` (default `http://localhost:4000/api/v1`) and the web URL from `E2E_WEB_URL`
+(default `http://localhost:3000`). The test registers a throwaway account and deletes it at the
+end. In CI both servers are started and stopped by Playwright; locally an already running server is
+reused.
 
 `docker compose` creates two databases on the first start: `med` (development) and `med_test`
 (tests). The API tests refuse to run against a database whose name does not contain `test`.
@@ -90,6 +101,10 @@ pnpm verify
 `tokens` is `{ accessToken, refreshToken, tokenType: "Bearer", expiresIn }`. Access tokens are
 short-lived HS256 JWTs; refresh tokens are opaque, stored only as SHA-256 hashes, and rotated on
 every refresh. Replaying a rotated token revokes every session for that user.
+
+The web dashboard stores this session in `localStorage` and sends the access token as a bearer
+token, matching the Expo web preview. Moving browser sessions to `httpOnly` `Secure` cookies with
+CSRF protection is part of the Phase 7 security checklist in `PLAN.md` section 9.
 
 ```bash
 curl -X POST http://localhost:4000/api/v1/auth/register \
@@ -112,7 +127,7 @@ rows; another user's id returns `404`.
 | `PATCH /api/v1/medicines/:id` | any of the fields above plus `active` | Update |
 | `DELETE /api/v1/medicines/:id` | — | Soft delete; future pending doses are removed, history stays |
 | `PUT /api/v1/medicines/:id/schedule` | `timesOfDay, daysOfWeek, startDate, endDate?, doseText` | Create or replace the schedule |
-| `GET /api/v1/doses?from&to&status&limit&offset` | — | History, newest first |
+| `GET /api/v1/doses?from&to&status&medicineId&limit&offset` | — | History, newest first, optionally one medicine |
 | `POST /api/v1/doses/:id/take` | `takenAt?` | Record a dose; idempotent |
 | `POST /api/v1/doses/:id/undo` | — | Back to pending, or missed if the grace period passed |
 | `GET /api/v1/stats/adherence?from&to` | — | Taken, missed, pending counts and adherence percent |
@@ -236,6 +251,46 @@ Taken/Open actions, the iOS queue cap, Android exact alarms and section 7's rebo
 timezone tests all need hardware. Phase 4's "works on a real phone" gate and Phase 5's device gate
 therefore stay open even though the bundles, types and client tests pass. See `docs/progress.md`.
 
+### Web dashboard
+
+`apps/web` is the Next.js dashboard for the same account and API. It does not duplicate medical
+logic: every response is validated with the shared Zod schemas, and the account's IANA time zone
+owns every date range and clock label, exactly as on the phone.
+
+- **Login** — email and password, inline validation, a clear network/server error, and a redirect to
+  the dashboard after sign-in. A signed-out visit to any dashboard route returns to `/login`.
+- **Overview** — today's doses with take/undo, today's progress, and adherence for the last 7 and 30
+  days. Adherence is taken ÷ (taken + missed); pending doses are excluded. Empty, loading, error and
+  stale-data offline states are explicit.
+- **Medicines** — list, add, open, edit the fields, replace the schedule (up to six local times, ISO
+  weekdays, start/end date and dose text) and delete. Deleting keeps taken and missed history and
+  removes only future pending doses, matching the API.
+- **History** — date range, medicine and status filters, day-grouped rows with taken times, and
+  totals. The API now accepts `medicineId` on `GET /doses`; the index is unchanged because the
+  existing `(userId, scheduledAt)` index still serves the scoped query.
+- **Settings** — profile name and time zone, password change (which signs out every session),
+  reminder expectations, and account deletion with an email confirmation. Reminders are delivered
+  by the phone app; the dashboard says so and does not pretend to notify.
+- **States and access** — skip link, landmark navigation, labelled inputs, `aria-current`, status
+  pills that pair colour with text, progress bars with `aria-valuenow`, visible focus outlines,
+  `role="alert"` errors, a global offline banner, and reduced-motion-safe transitions.
+
+The browser session uses bearer tokens from `localStorage` in Phase 6. This is deliberately called
+out as unfinished hardening: Phase 7 replaces it with `httpOnly` `Secure` cookies and CSRF
+protection. CORS accepts a comma-separated `WEB_ORIGIN`, so the dashboard on `:3000` and the Expo
+web preview on `:3111` can share one API.
+
+**Verified (Playwright, Chromium):** signed-out redirect → login → add a medicine → schedule three
+times (two past, one future in a fixed-offset account zone) → mark the current dose taken → turn an
+older pending dose into MISSED through the public take/undo API → History shows taken and missed
+with status, medicine and date filters → Overview reports 50% for 7 and 30 days → Settings saves
+the profile → edit the medicine → delete it → its history remains. The test creates a unique account
+and deletes it at the end. `pnpm test:e2e`; see `apps/web/e2e/dashboard.spec.ts`.
+
+**Not verified:** real browsers other than Chromium, screen-reader output, and a production HTTPS
+deployment. Phase 7 covers the cookie/CSRF migration, accessibility audit and hardening; Phase 8
+covers deployment.
+
 ### Evaluation
 
 `docs/ocr-evaluation.md` reports name and strength accuracy on 30 made-up prescriptions rendered
@@ -263,6 +318,8 @@ Health checks:
 | `pnpm lint` | ESLint over the repo |
 | `pnpm typecheck` | `tsc --noEmit` in every workspace |
 | `pnpm test` | Vitest in every workspace |
+| `pnpm test:e2e` | Playwright dashboard flow; starts or reuses API and web |
+| `pnpm --filter @med/web test:e2e:install` | Download the Chromium browser for Playwright |
 | `pnpm build` | Build every workspace in dependency order |
 | `pnpm format` / `pnpm format:check` | Prettier write / check |
 | `pnpm verify` | lint + typecheck + test + build (what CI runs) |
@@ -273,7 +330,7 @@ Health checks:
 
 ```
 apps/api        NestJS REST API (/api/v1)
-apps/web        Next.js dashboard
+apps/web        Next.js dashboard + Playwright flow
 apps/mobile     Expo app (Expo Router)
 packages/shared Zod schemas, shared types, API client (Phase 1+)
 services/ocr    FastAPI + PaddleOCR service
@@ -296,6 +353,9 @@ docs/           Progress, architecture, OCR evaluation, test report
 
 - **`pnpm: command not found`** — run `corepack enable pnpm`, or `npm install -g pnpm@10.34.10`.
 - **Port already in use** — set `API_PORT` in `.env`, or stop the other process.
+- **Playwright cannot reach the API** — set `E2E_API_URL` to the running API (for example
+  `http://localhost:4111/api/v1`) or start it with `pnpm dev:api`; the dashboard must allow the web
+  origin in `WEB_ORIGIN`.
 - **Expo cannot resolve `@med/shared`** — run `pnpm install` from the repo root; the workspace
   package is linked through pnpm, not copied.
 - **PaddleOCR fails with `ConvertPirAttribute2RuntimeAttribute not support`** — a PaddlePaddle

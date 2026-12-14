@@ -113,6 +113,8 @@ export const doseListQuerySchema = z
     from: z.coerce.date().optional(),
     to: z.coerce.date().optional(),
     status: doseStatusSchema.optional(),
+    /** Web history filters by one medicine. */
+    medicineId: z.string().min(1).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(100),
     offset: z.coerce.number().int().min(0).default(0),
   })

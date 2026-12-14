@@ -44,6 +44,11 @@ logs/
 *.log
 coverage/
 
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+
 # OS / editors
 .DS_Store
 Thumbs.db

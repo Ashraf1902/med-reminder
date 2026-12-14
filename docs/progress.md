@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-14 (Phase 5)
+Updated: 2026-12-14 (Phase 6)
 
 ## Done
 
@@ -178,6 +178,53 @@ Updated: 2026-12-14 (Phase 5)
   replay/partial failure, history ranges and grouping,
   plus the API client's `takenAt` and status-filter arguments.
 
+### Phase 6 — web dashboard (R9, R10)
+
+- `apps/web` now has a real dashboard instead of the Phase 0 page. Routes: `/login`, `/` (Overview),
+  `/medicines`, `/medicines/:id`, `/history`, `/settings`. A `(app)` route-group layout guards the
+  dashboard, redirects signed-out visitors to `/login`, and renders the sidebar, skip link, account
+  footer and a global offline banner.
+- **Client** (`src/lib/api.ts`): every response is parsed with the shared Zod schemas; the access
+  token is a bearer token; a 401 triggers one single-flight refresh and one retry; `SessionExpiredError`
+  clears the store, while a transport failure remains an offline error. Login, refresh and logout use
+  the same endpoints as the phone app.
+- **Session** (`src/lib/session.tsx`): the stored user paints the dashboard immediately, then `GET
+  /me` confirms the token. A rejected refresh ends the session; a network failure keeps the saved
+  session so the stale-data states can render. React Query owns server state.
+- **Screens**:
+  - Login with inline field errors, server/network errors and a redirect after sign-in.
+  - Overview with today's doses (take/undo), today's progress, 7- and 30-day adherence, and explicit
+    loading/empty/error/offline states.
+  - Medicines with add, edit, schedule replacement (up to six times, ISO weekdays, start/end date,
+    dose text), delete with confirmation, and an empty state. Deleting a medicine keeps history.
+  - History with date range, medicine and status filters, day groups, taken times and totals. The
+    medicine filter needs a new optional `medicineId` on `GET /doses`; the shared query schema, API
+    service, shared test and dose e2e test were extended.
+  - Settings with profile name/time zone, password change (revokes every session and returns to
+    sign-in), phone-reminder explanation and account deletion confirmed by typing the email.
+- **Time**: the browser never uses its own zone for dose data. `src/lib/time.ts` mirrors the mobile
+  helpers with Temporal and `Intl`, using the account's IANA zone for today, ranges, grouping and
+  clock labels, including DST gaps/overlaps.
+- **States and accessibility**: skip link, landmark navigation, labelled inputs, `aria-current`,
+  text-plus-colour status pills, ARIA progress bars, focus outlines, `role="alert"` errors and a
+  global online/offline banner. Transitions are short and do not convey state by motion alone.
+- **CORS**: `WEB_ORIGIN` is now a comma-separated allow-list, so the dashboard (`:3000`) and Expo web
+  preview (`:3111`) can share one API. `main.ts` passes the array to Nest; an env unit test covers the
+  list and an invalid URL.
+- **Playwright**: `apps/web/playwright.config.ts` manages the API and Next dev servers (or reuses
+  running ones) and runs Chromium with traces/screenshots on failure. `e2e/dashboard.spec.ts` covers
+  signed-out redirect → login → add medicine → schedule three times → mark taken → make a past dose
+  MISSED through public take/undo → History status/medicine/date filters → 7/30-day adherence →
+  Settings → edit → delete → history remains. It registers a unique account and deletes it in
+  `finally`.
+- The e2e test chooses a fixed-offset IANA zone where it is about noon, so two schedule times are
+  reliably past the missed grace period and one is in the future at any hour the suite runs. The
+  MISSED transition uses the public API (take then undo), not a direct database write; the cron job
+  itself stays covered by API integration tests.
+- **Verified** locally: `pnpm verify` (52 shared + 101 API + 55 mobile tests), `pnpm format:check`, the
+  Next production build, and `pnpm --filter @med/web test:e2e` against the live portable PostgreSQL
+  and API. The Chromium flow passed (1 test, 13.9 s of test time).
+
 ## Verified locally (2026-12-13 to 2026-12-14)
 
 | Check | Command | Result |
@@ -186,10 +233,12 @@ Updated: 2026-12-14 (Phase 5)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 51 shared + 99 api (unit + e2e) + 55 mobile tests |
+| Unit tests | `pnpm test` | Pass: 52 shared + 101 api (unit + e2e) + 55 mobile tests |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
+| Web dashboard flow | `pnpm test:e2e` (Playwright, Chromium) | Pass: 1 test, 13.9 s; login, medicine CRUD/schedule, take, missed via take+undo, history filters, 50% adherence, settings; test account deleted |
 | Mobile export | `expo export --platform web / android / ios` | Pass, Metro resolves the platform storage split and expo-notifications |
 | CORS preflight | `apps/api/test/cors.e2e.test.ts` | 204 for `PUT`, `GET,POST,PUT,PATCH,DELETE` allowed |
+| CORS allow-list | `apps/api/src/config/env.test.ts` | Comma-separated `WEB_ORIGIN` parses to an origin array; invalid origin rejected |
 | Mobile flow (web) | register → scan → review/edit/confirm → schedule → Today take/undo → list → profile → sign out/in | Pass against the live API and PaddleOCR; 1 medicine, 1 schedule, 1 dose generated; profile persisted across reload |
 | Session expiry (web) | invalid stored access and refresh tokens, reload | Pass: `/me` 401, refresh 400, session cleared and sign-in shown |
 | History (web) | 7/30-day range, All/Taken/Missed/Pending filters, day groups | Pass: 2 doses grouped Today/Yesterday, Taken filter showed 1 dose, Missed showed the empty state |
@@ -306,12 +355,36 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   prompt instead of assuming reminders are exact.
 - **The web preview says notifications are unsupported.** It does not fake a reminder or hide the
   limitation; the same screen still demonstrates history and the offline queue.
+- **The dashboard uses the existing bearer-token API.** Phase 6 keeps the access and refresh tokens
+  in `localStorage`, like the Expo web preview, so it reuses the proven login/refresh contract and
+  cookie/CSRF work stays a single, deliberate Phase 7 change. The risk is documented as a known
+  problem, not treated as production-finished.
+- **Server state is React Query, not server components.** The dashboard is a client application
+  because the session is browser storage and the API is cross-origin; pages still render static
+  shells and explicit loading/error states rather than blocking on a server fetch.
+- **CORS is an allow-list, not a wildcard.** `WEB_ORIGIN` accepts a comma-separated list so the
+  dashboard and the Expo web preview can use one API. Adding an origin is an environment change,
+  not a code change.
+- **History filters by medicine at the API.** The web filter sends `medicineId` to `GET /doses`
+  instead of fetching everything and filtering in the browser; the shared schema rejects an empty id
+  and the e2e test proves another user's medicine id returns no rows.
+- **A missed dose in the Playwright flow comes from the public API.** The test schedules a dose
+  older than the grace period, takes it and undoes it, which exercises the same transition a late
+  sync uses without a test-only endpoint or direct database access. The test picks a fixed-offset
+  zone where it is local noon so this is deterministic at any hour.
+- **The dashboard's offline state is read-only.** It keeps the last data loaded in the tab and says
+  changes need a connection; unlike the phone, it does not queue web mutations. The phone queue
+  remains the offline path for recording a dose.
+- **History shows the first 200 matching doses with an explicit note.** The default ranges are small,
+  and a wider range asks the user to narrow it rather than hiding rows silently. Pagination is a
+  future improvement, not a correctness claim.
 
 ## Remaining
 
 - Phase 5 source and tests are complete; its device acceptance gate (section 7) is still open because
   no physical Android or iOS device was available.
-- Phase 6: web dashboard.
+- Phase 6 is complete: the Playwright flow for R9 and R10 passes. Its remaining hardening (cookie
+  auth/CSRF, rate limits, accessibility audit, CI wiring for Playwright) belongs to Phase 7.
 - Phases 7–8 per `PLAN.md` section 10.
 
 ## Known problems
@@ -324,6 +397,29 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   reboot, and never point it at real data.
 - Auth endpoints have no rate limiting yet; section 9 puts rate limits in Phase 7. Access tokens
   stay valid until they expire (15 minutes) after logout or a password change, by design.
+- The web dashboard keeps the refresh token in `localStorage`, so any script injected into the page
+  could read it. Phase 7 replaces this with `httpOnly` `Secure` cookies plus CSRF protection, as
+  required by `PLAN.md` section 9. Do not present the current browser session as production-hardened;
+  it also means localStorage can retain a session after the tab is cloned.
+- Playwright is not wired into `.github/workflows/ci.yml` yet, and the local run assumes PostgreSQL
+  and the root `.env`. The flow passes here with Chromium; Firefox, WebKit, a screen reader and a
+  production HTTPS proxy are unverified. Phase 7/8 should add the browser job and a seeded CI
+  database.
+- The dashboard is a client-rendered application with no service worker. An offline tab can read the
+  last React Query data in that tab, but a reload while offline loses it; web mutations are not
+  queued. The phone app remains the offline path for recording doses.
+- The History screen fetches at most 200 doses and says so when there are more, rather than
+  implementing pagination. A user with a very long range must narrow the filters.
+- The global offline banner uses `navigator.onLine`, which can report a connection while the API is
+  unreachable. The per-screen request errors remain the authoritative failure state.
+- CORS must list exact origins; a change of dashboard port or hostname requires a `WEB_ORIGIN`
+  update. There is no wildcard.
+- Session bootstrap keeps the stored session when `/me` fails with a network error. The dashboard
+  then shows error/offline states until the API is reachable, instead of signing the user out; a
+  genuinely revoked session still redirects to login after a rejected refresh.
+- The Next dev tools overlay appears in development and adds an "Open Next.js Dev Tools" button to
+  the accessibility tree; production builds do not include it. Playwright disables nothing, so
+  selectors use exact labels where the overlay's aria-label could collide.
 - The cron jobs assume one API instance. Running several replicas would duplicate work; the unique
   constraint makes generation harmless, but Phase 7/8 should add a distributed lock or a single
   scheduler process for the missed-dose and scan-cleanup jobs (both are idempotent, so the risk is

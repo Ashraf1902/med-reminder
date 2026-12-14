@@ -25,6 +25,14 @@ describe("loadEnv", () => {
     expect(() => loadEnv({ WEB_ORIGIN: "not-a-url" })).toThrow(EnvValidationError);
   });
 
+  it("accepts a comma-separated origin list", () => {
+    const env = loadEnv({
+      WEB_ORIGIN: "http://localhost:3000, http://localhost:3111",
+    });
+
+    expect(env.WEB_ORIGIN).toEqual(["http://localhost:3000", "http://localhost:3111"]);
+  });
+
   it("never includes secret values in the error message", () => {
     try {
       loadEnv({ API_PORT: "abc" });

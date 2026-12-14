@@ -138,6 +138,29 @@ describe("GET /doses", () => {
       .expect(400);
   });
 
+  it("filters by medicine and never leaks another user's medicine", async () => {
+    const auth = await registerUser(ctx.app);
+    const a = await scheduleMedicine(auth.tokens.accessToken, auth.user.timezone, "Medicine A");
+    const b = await scheduleMedicine(auth.tokens.accessToken, auth.user.timezone, "Medicine B");
+
+    const onlyA = await listDoses(
+      auth.tokens.accessToken,
+      `?medicineId=${encodeURIComponent(a.medicine.id)}`,
+    );
+    expect(onlyA.total).toBe(13);
+    expect(onlyA.items.every((dose) => dose.medicineId === a.medicine.id)).toBe(true);
+
+    const other = await registerUser(ctx.app, { email: "filter-other@example.com" });
+    const foreign = await scheduleMedicine(other.tokens.accessToken, other.user.timezone);
+    const none = await listDoses(
+      auth.tokens.accessToken,
+      `?medicineId=${encodeURIComponent(foreign.medicine.id)}`,
+    );
+    expect(none.total).toBe(0);
+
+    expect(b.medicine.id).not.toBe(a.medicine.id);
+  });
+
   it("never shows another user's doses", async () => {
     const a = await registerUser(ctx.app, { email: "dose-a@example.com" });
     const b = await registerUser(ctx.app, { email: "dose-b@example.com" });
