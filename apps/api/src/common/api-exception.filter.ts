@@ -2,20 +2,18 @@ import {
   Catch,
   HttpException,
   HttpStatus,
-  Logger,
   type ArgumentsHost,
   type ExceptionFilter,
 } from "@nestjs/common";
 import type { ErrorResponse } from "@med/shared";
+import { TelemetryService } from "./telemetry.service.js";
+import type { RequestWithContext } from "./request-id.middleware.js";
 
 interface ResponseLike {
   status(code: number): { json(body: unknown): void };
 }
 
-interface RequestLike {
-  method?: string;
-  url?: string;
-}
+type RequestLike = Pick<RequestWithContext, "method" | "url" | "requestId">;
 
 const STATUS_CODES: Record<number, string> = {
   [HttpStatus.BAD_REQUEST]: "BAD_REQUEST",
@@ -41,10 +39,10 @@ function prismaErrorCode(exception: unknown): string | undefined {
   return /^P\d{4}$/.test(exception.code) ? exception.code : undefined;
 }
 
-/** Every error leaves the API as { code, message, details? }. */
+/** Every error leaves the API as { code, message, details?, requestId? }. */
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
-  private readonly logger = new Logger(ApiExceptionFilter.name);
+  constructor(private readonly telemetry?: TelemetryService) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
@@ -52,14 +50,21 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const request = http.getRequest<RequestLike>();
 
     const { status, body } = this.toErrorResponse(exception);
+    const withId: ErrorResponse = request.requestId
+      ? { ...body, requestId: request.requestId }
+      : body;
 
     if (status >= HttpStatus.INTERNAL_SERVER_ERROR) {
-      // Log the class and route only: never bodies, tokens or user data.
-      const name = exception instanceof Error ? exception.name : "UnknownError";
-      this.logger.error(`${name} on ${request.method ?? "?"} ${request.url ?? "?"}`);
+      // Only fixed fields: never bodies, tokens or user data.
+      this.telemetry?.capture(exception, {
+        requestId: request.requestId,
+        method: request.method,
+        route: (request.url ?? "/").split("?")[0],
+        statusCode: status,
+      });
     }
 
-    response.status(status).json(body);
+    response.status(status).json(withId);
   }
 
   private toErrorResponse(exception: unknown): { status: number; body: ErrorResponse } {

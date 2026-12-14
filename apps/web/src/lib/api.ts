@@ -1,23 +1,19 @@
 /**
- * Browser API client for the dashboard. Every response is validated with the
- * shared Zod schemas, the access token is attached as a bearer token and a 401
- * triggers one single-flight refresh before the request is retried.
- *
- * Phase 6 keeps the refresh token in localStorage, matching the Expo web
- * preview. Moving browser sessions to httpOnly cookies is part of the Phase 7
- * security checklist and is isolated behind this module's storage adapter.
+ * Browser API client for the dashboard. Authentication uses httpOnly cookies
+ * set by `/auth/web/*`; page scripts never see an access or refresh token. A
+ * 401 triggers one single-flight cookie refresh and one retry. The CSRF token
+ * is a readable cookie echoed in `X-CSRF-Token` for unsafe requests.
  */
 import {
   adherenceStatsSchema,
-  authResponseSchema,
   doseSchema,
   errorResponseSchema,
   medicineSchema,
   paginatedDosesSchema,
   paginatedMedicinesSchema,
   publicUserSchema,
+  sessionResponseSchema,
   type AdherenceStats,
-  type AuthResponse,
   type CreateMedicineInput,
   type Dose,
   type DoseStatus,
@@ -36,6 +32,8 @@ const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000/api/v
   /\/$/,
   "",
 );
+const CSRF_COOKIE = "med_csrf";
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 export class ApiError extends Error {
   constructor(
@@ -56,23 +54,12 @@ export class SessionExpiredError extends Error {
   }
 }
 
-export interface StoredSession {
-  tokens: AuthResponse["tokens"];
-  user: PublicUser;
-}
-
-export interface SessionStore {
-  load(): StoredSession | null;
-  save(session: StoredSession | null): void;
-}
-
 export interface ApiClient {
-  login(input: LoginInput): Promise<AuthResponse>;
+  login(input: LoginInput): Promise<PublicUser>;
   logout(): Promise<void>;
   getMe(): Promise<PublicUser>;
   updateMe(input: UpdateMeInput): Promise<PublicUser>;
   deleteMe(): Promise<void>;
-  replaceUser(user: PublicUser): void;
   listMedicines(limit?: number): Promise<PaginatedMedicines>;
   getMedicine(id: string): Promise<Medicine>;
   createMedicine(input: CreateMedicineInput): Promise<Medicine>;
@@ -92,47 +79,76 @@ export interface ApiClient {
   adherence(from: Date, to: Date): Promise<AdherenceStats>;
 }
 
-export function createApiClient(options: {
-  store: SessionStore;
-  onSessionExpired?: () => void;
-}): ApiClient {
-  const { store } = options;
-  let refreshPromise: Promise<StoredSession> | null = null;
+/** Reads the non-httpOnly double-submit token; absent before login. */
+export function readCsrfToken(): string | null {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  for (const part of document.cookie.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${CSRF_COOKIE}=`)) {
+      try {
+        return decodeURIComponent(trimmed.slice(CSRF_COOKIE.length + 1));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function createApiClient(
+  options: {
+    onSessionExpired?: () => void;
+  } = {},
+): ApiClient {
+  let refreshPromise: Promise<void> | null = null;
 
   function expired(): never {
-    store.save(null);
     options.onSessionExpired?.();
     throw new SessionExpiredError();
   }
 
-  async function refreshSession(): Promise<StoredSession> {
+  async function fetchApi(path: string, init: RequestInit): Promise<Response> {
+    try {
+      return await fetch(`${API_URL}${path}`, {
+        ...init,
+        // The session lives in cookies on the API origin.
+        credentials: "include",
+      });
+    } catch {
+      throw new ApiError(0, "NETWORK_ERROR", "Can't reach the server. Check your connection.");
+    }
+  }
+
+  async function refreshSession(): Promise<void> {
     if (refreshPromise) {
       return refreshPromise;
     }
-    const current = store.load();
-    if (!current) {
-      throw new SessionExpiredError();
-    }
     refreshPromise = (async () => {
-      let response: Response;
-      try {
-        response = await fetch(`${API_URL}/auth/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ refreshToken: current.tokens.refreshToken }),
-        });
-      } catch {
-        throw new ApiError(0, "NETWORK_ERROR", "Can't reach the server. Check your connection.");
+      const headers: Record<string, string> = {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      };
+      const csrf = readCsrfToken();
+      if (csrf) {
+        headers["X-CSRF-Token"] = csrf;
+      }
+      const response = await fetchApi("/auth/web/refresh", { method: "POST", headers });
+      if (response.status === 401 || response.status === 403) {
+        expired();
       }
       if (!response.ok) {
-        expired();
+        throw await readError(response);
       }
-      const parsed = authResponseSchema.safeParse(await response.json().catch(() => null));
+      const parsed = sessionResponseSchema.safeParse(await response.json().catch(() => null));
       if (!parsed.success) {
-        expired();
+        throw new ApiError(
+          response.status,
+          "INVALID_RESPONSE",
+          "The server sent an unexpected response.",
+        );
       }
-      store.save(parsed.data);
-      return parsed.data;
     })().finally(() => {
       refreshPromise = null;
     });
@@ -145,28 +161,23 @@ export function createApiClient(options: {
     auth = true,
     retried = false,
   ): Promise<Response> {
+    const method = (init.method ?? "GET").toUpperCase();
     const headers: Record<string, string> = { Accept: "application/json" };
     if (init.body !== undefined) {
       headers["Content-Type"] = "application/json";
     }
-    const session = store.load();
-    if (auth) {
-      if (!session) {
-        throw new SessionExpiredError();
+    if (!SAFE_METHODS.has(method)) {
+      const csrf = readCsrfToken();
+      if (csrf) {
+        headers["X-CSRF-Token"] = csrf;
       }
-      headers.Authorization = `Bearer ${session.tokens.accessToken}`;
     }
 
-    let response: Response;
-    try {
-      response = await fetch(`${API_URL}${path}`, {
-        method: init.method ?? "GET",
-        headers,
-        body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      });
-    } catch {
-      throw new ApiError(0, "NETWORK_ERROR", "Can't reach the server. Check your connection.");
-    }
+    const response = await fetchApi(path, {
+      method,
+      headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    });
 
     if (response.status === 401 && auth && !retried) {
       await refreshSession();
@@ -214,11 +225,11 @@ export function createApiClient(options: {
 
   return {
     async login(input) {
-      const response = await perform("/auth/login", { method: "POST", body: input }, false);
+      const response = await perform("/auth/web/login", { method: "POST", body: input }, false);
       if (!response.ok) {
         throw await readError(response);
       }
-      const parsed = authResponseSchema.safeParse(await response.json().catch(() => null));
+      const parsed = sessionResponseSchema.safeParse(await response.json().catch(() => null));
       if (!parsed.success) {
         throw new ApiError(
           response.status,
@@ -226,24 +237,15 @@ export function createApiClient(options: {
           "The server sent an unexpected response.",
         );
       }
-      store.save(parsed.data);
-      return parsed.data;
+      return parsed.data.user;
     },
 
     async logout() {
-      const session = store.load();
-      if (session) {
-        try {
-          await perform(
-            "/auth/logout",
-            { method: "POST", body: { refreshToken: session.tokens.refreshToken } },
-            false,
-          );
-        } catch {
-          // Signing out locally must work even when the server is unreachable.
-        }
+      try {
+        await perform("/auth/web/logout", { method: "POST", body: {} }, false);
+      } catch {
+        // Signing out locally must work even when the server is unreachable.
       }
-      store.save(null);
     },
 
     getMe: () => requestJson("/me", {}, publicUserSchema),
@@ -251,13 +253,6 @@ export function createApiClient(options: {
     updateMe: (input) => requestJson("/me", { method: "PATCH", body: input }, publicUserSchema),
 
     deleteMe: () => requestVoid("/me", { method: "DELETE" }),
-
-    replaceUser(user) {
-      const session = store.load();
-      if (session) {
-        store.save({ tokens: session.tokens, user });
-      }
-    },
 
     listMedicines: (limit = 200) =>
       requestJson(`/medicines?limit=${limit}`, {}, paginatedMedicinesSchema),

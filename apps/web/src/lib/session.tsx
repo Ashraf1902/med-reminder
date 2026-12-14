@@ -10,70 +10,39 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { PublicUser } from "@med/shared";
-import { authResponseSchema } from "@med/shared";
-import { createApiClient, type ApiClient, type StoredSession } from "./api";
-import { isSessionExpired } from "./errors";
+import { createApiClient, type ApiClient } from "./api";
+import { describeError, isSessionExpired } from "./errors";
 
-const STORAGE_KEY = "med-reminder.web.session";
-
-function readStoredSession(): StoredSession | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    const parsed = authResponseSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredSession(session: StoredSession | null): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    if (session) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-    } else {
-      window.localStorage.removeItem(STORAGE_KEY);
-    }
-  } catch {
-    // A full or blocked storage should not crash the dashboard; the user can
-    // still use the current tab until it reloads.
-  }
-}
-
-export type SessionStatus = "loading" | "signedIn" | "signedOut";
+export type SessionStatus = "loading" | "signedIn" | "signedOut" | "unavailable";
 
 export interface SessionContextValue {
   status: SessionStatus;
   user: PublicUser | null;
+  /** User-facing reason when the API cannot be reached at startup. */
+  error: string | null;
   client: ApiClient;
   login(email: string, password: string): Promise<void>;
   logout(): Promise<void>;
   updateUser(user: PublicUser): void;
+  retry(): void;
 }
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState<SessionStatus>("loading");
   const [user, setUser] = useState<PublicUser | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const clientRef = useRef<ApiClient | null>(null);
   if (!clientRef.current) {
     clientRef.current = createApiClient({
-      store: {
-        load: readStoredSession,
-        save: writeStoredSession,
-      },
       onSessionExpired: () => {
+        // Cached doses and medicines belong to the old session.
+        queryClient.clear();
         setUser(null);
         setStatus("signedOut");
       },
@@ -81,47 +50,35 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }
   const client = clientRef.current;
 
-  // Restore optimistically, then verify the token against /me. A failed refresh
-  // clears storage inside the client and flips the status to signedOut.
-  useEffect(() => {
-    const stored = readStoredSession();
-    if (!stored) {
-      setStatus("signedOut");
-      return;
+  const bootstrap = useCallback(async () => {
+    setStatus("loading");
+    setError(null);
+    try {
+      // No tokens are readable from JavaScript: the httpOnly access cookie is
+      // checked by /me, and a 401 transparently rotates the refresh cookie.
+      const fresh = await client.getMe();
+      setUser(fresh);
+      setStatus("signedIn");
+    } catch (caught) {
+      if (isSessionExpired(caught)) {
+        setUser(null);
+        setStatus("signedOut");
+        return;
+      }
+      setError(describeError(caught, "The dashboard could not check your session."));
+      setStatus("unavailable");
     }
-    setUser(stored.user);
-    setStatus("signedIn");
-    let cancelled = false;
-    void client
-      .getMe()
-      .then((fresh) => {
-        if (cancelled) {
-          return;
-        }
-        client.replaceUser(fresh);
-        setUser(fresh);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        // A network failure keeps the saved session so cached screens can still
-        // render. Only a rejected refresh ends the session.
-        if (isSessionExpired(error)) {
-          writeStoredSession(null);
-          setUser(null);
-          setStatus("signedOut");
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [client]);
+
+  useEffect(() => {
+    void bootstrap();
+  }, [bootstrap]);
 
   const login = useCallback(
     async (email: string, password: string) => {
-      const result = await client.login({ email, password });
-      setUser(result.user);
+      const next = await client.login({ email, password });
+      setUser(next);
+      setError(null);
       setStatus("signedIn");
     },
     [client],
@@ -129,21 +86,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await client.logout();
+    queryClient.clear();
     setUser(null);
     setStatus("signedOut");
-  }, [client]);
+  }, [client, queryClient]);
 
-  const updateUser = useCallback(
-    (next: PublicUser) => {
-      client.replaceUser(next);
-      setUser(next);
-    },
-    [client],
-  );
+  const updateUser = useCallback((next: PublicUser) => {
+    setUser(next);
+  }, []);
+
+  const retry = useCallback(() => {
+    void bootstrap();
+  }, [bootstrap]);
 
   const value = useMemo<SessionContextValue>(
-    () => ({ status, user, client, login, logout, updateUser }),
-    [client, login, logout, status, updateUser, user],
+    () => ({ status, user, error, client, login, logout, updateUser, retry }),
+    [client, error, login, logout, retry, status, updateUser, user],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

@@ -11,10 +11,12 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
+import { Throttle } from "@nestjs/throttler";
 import { confirmScanSchema, type ConfirmScanInput, type Medicine, type Scan } from "@med/shared";
 import { AccessTokenGuard } from "../auth/access-token.guard.js";
 import { CurrentUserId } from "../auth/current-user.decorator.js";
 import { ZodValidationPipe } from "../common/zod-validation.pipe.js";
+import { UPLOAD_THROTTLE } from "../config/rate-limit.js";
 import { MAX_UPLOAD_BYTES } from "./scan-image.service.js";
 import { ScansService } from "./scans.service.js";
 
@@ -24,6 +26,7 @@ export class ScansController {
   constructor(private readonly scans: ScansService) {}
 
   @Post()
+  @Throttle(UPLOAD_THROTTLE)
   @UseInterceptors(
     FileInterceptor("file", {
       limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },

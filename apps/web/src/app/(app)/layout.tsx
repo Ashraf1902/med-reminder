@@ -3,11 +3,11 @@
 import { useEffect, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "../../components/app-shell";
-import { LoadingState } from "../../components/ui";
+import { Button, LoadingState, Notice } from "../../components/ui";
 import { useSession } from "../../lib/session";
 
 export default function DashboardLayout({ children }: { children: ReactNode }) {
-  const { status } = useSession();
+  const { status, error, retry } = useSession();
   const router = useRouter();
 
   useEffect(() => {
@@ -15,6 +15,21 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
       router.replace("/login");
     }
   }, [router, status]);
+
+  if (status === "unavailable") {
+    return (
+      <main className="mx-auto max-w-lg px-4 py-16">
+        <Notice tone="danger" title="The dashboard cannot reach the server">
+          {error ?? "Check your connection and try again."}
+          <div className="mt-4">
+            <Button variant="secondary" onClick={retry}>
+              Try again
+            </Button>
+          </div>
+        </Notice>
+      </main>
+    );
+  }
 
   if (status !== "signedIn") {
     return (

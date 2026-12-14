@@ -3,6 +3,7 @@ import {
   emailSchema,
   passwordSchema,
   registerSchema,
+  sessionResponseSchema,
   timezoneSchema,
   updateMeSchema,
 } from "./auth.js";
@@ -81,5 +82,26 @@ describe("updateMeSchema", () => {
 
   it("accepts a name-only update", () => {
     expect(updateMeSchema.parse({ name: "New Name" })).toEqual({ name: "New Name" });
+  });
+});
+
+describe("sessionResponseSchema", () => {
+  it("accepts a browser session without tokens", () => {
+    const parsed = sessionResponseSchema.parse({
+      user: {
+        id: "user-1",
+        email: "user@example.com",
+        name: "Sample User",
+        timezone: "UTC",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+
+    expect(parsed.user.email).toBe("user@example.com");
+    expect(parsed).not.toHaveProperty("tokens");
+  });
+
+  it("rejects a response without a user", () => {
+    expect(sessionResponseSchema.safeParse({ tokens: {} }).success).toBe(false);
   });
 });

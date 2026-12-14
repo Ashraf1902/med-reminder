@@ -93,6 +93,17 @@ export const authResponseSchema = z.object({
 
 export type AuthResponse = z.infer<typeof authResponseSchema>;
 
+/**
+ * Cookie-backed browser sessions return the profile only. The access and
+ * refresh tokens travel in `httpOnly` cookies and are never exposed to page
+ * scripts.
+ */
+export const sessionResponseSchema = z.object({
+  user: publicUserSchema,
+});
+
+export type SessionResponse = z.infer<typeof sessionResponseSchema>;
+
 export const accessTokenPayloadSchema = z.object({
   sub: z.string().min(1),
   typ: z.literal("access"),

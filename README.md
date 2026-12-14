@@ -12,12 +12,17 @@ session.
 
 ## Status
 
-Phase 6 (web dashboard) is complete: a Next.js dashboard for login, the day's doses, 7- and 30-day
-adherence, medicine CRUD and schedules, filtered history, profile and password settings, with
-loading, empty, error and offline states. A Playwright flow covers R9 (manage medicines) and R10
-(taken and missed doses). Phases 0–5 remain as before: accounts, medicine CRUD, schedules, dose
-generation with DST handling, the missed-dose job and adherence stats, the private OCR service, the
-Expo app with scan/review/schedule, local reminders, History and the offline take queue. A physical
+Phase 7 (hardening) is complete. The dashboard no longer sees session tokens: browsers use
+`httpOnly` cookies with a double-submit CSRF token, and the mobile bearer API is unchanged. Rate
+limits cover auth and uploads, every response carries a request id, server errors are scrubbed
+before logging or telemetry, `/health/ready` checks the database, Helmet and Next send security
+headers, and the Playwright flow runs an axe WCAG A/AA scan on every screen. Deployment, backups and
+EAS builds are Phase 8.
+
+Phases 0–6 remain as before: accounts, medicine CRUD, schedules, dose generation with DST handling,
+the missed-dose job and adherence stats, the private OCR service, the Expo app with
+scan/review/schedule, local reminders, History and the offline take queue, and the Next dashboard
+whose Playwright flow covers R9 (manage medicines) and R10 (taken and missed doses). A physical
 phone was not available; see the mobile section for what was and was not exercised.
 
 | Phase | State |
@@ -29,7 +34,7 @@ phone was not available; see the mobile section for what was and was not exercis
 | 4 Mobile core | Done (phone gate open) |
 | 5 Reminders | Done in code (device gate open) |
 | 6 Web | Done (Playwright R9/R10 pass) |
-| 7 Hardening | Not started |
+| 7 Hardening | Done (deployment and backups tracked in Phase 8) |
 | 8 Release | Not started |
 
 ## Requirements
@@ -94,6 +99,9 @@ reused.
 | `POST /api/v1/auth/login` | `email, password` | `200` `{ user, tokens }` |
 | `POST /api/v1/auth/refresh` | `refreshToken` | `200` `{ user, tokens }`, rotates the token |
 | `POST /api/v1/auth/logout` | `refreshToken` | `204` |
+| `POST /api/v1/auth/web/login` | `email, password` + browser `Origin` | `200` `{ user }`, sets cookies |
+| `POST /api/v1/auth/web/refresh` | refresh cookie + `X-CSRF-Token` | `200` `{ user }`, rotates cookies |
+| `POST /api/v1/auth/web/logout` | refresh cookie + `X-CSRF-Token` | `204`, revokes the token and clears cookies |
 | `GET /api/v1/me` | — | `200` `{ id, email, name, timezone, createdAt }` |
 | `PATCH /api/v1/me` | `name?, timezone?, currentPassword?, newPassword?` | `200` user |
 | `DELETE /api/v1/me` | — | `204`, deletes the account and all its data |
@@ -102,9 +110,26 @@ reused.
 short-lived HS256 JWTs; refresh tokens are opaque, stored only as SHA-256 hashes, and rotated on
 every refresh. Replaying a rotated token revokes every session for that user.
 
-The web dashboard stores this session in `localStorage` and sends the access token as a bearer
-token, matching the Expo web preview. Moving browser sessions to `httpOnly` `Secure` cookies with
-CSRF protection is part of the Phase 7 security checklist in `PLAN.md` section 9.
+The mobile app and the curl examples use that bearer contract. The dashboard uses the `/auth/web/*`
+routes instead: `med_access` (httpOnly, path `/api/v1`, 15 minutes), `med_refresh` (httpOnly, path
+`/api/v1/auth`, 30 days) and `med_csrf` (readable, path `/`, echoed in `X-CSRF-Token`). Cookies are
+`SameSite=Lax` and marked `Secure` when `NODE_ENV=production`. Any unsafe cookie-authenticated
+request must send a matching `X-CSRF-Token` **and** an `Origin` from `WEB_ORIGIN`; a mismatch is
+`403 CSRF_FAILED` or `403 ORIGIN_NOT_ALLOWED`. No token is readable from page JavaScript, so an
+injected script cannot exfiltrate the refresh token. Serve the production API under the same site
+as the dashboard (for example `https://app.example.com/api/v1`) so the cookies remain first-party.
+
+Rate limits are per client and minute: 300 requests overall, 10 on auth routes and 12 on
+`POST /scans`. `RATE_LIMIT_ENABLED=false` exists for automated tests only; the e2e suite has a
+dedicated test that turns the limiter on and expects `429`.
+
+Every response includes `X-Request-Id`; a well-formed caller value (8–64 safe characters) is kept,
+otherwise a UUID is generated. Error bodies repeat it as `requestId`. All API responses are
+`Cache-Control: no-store`, so authenticated JSON cannot be reused by a shared cache or the back
+button after sign-out. Production request logs are
+one JSON line with the method, path, status, duration and request id, never query strings, bodies or
+medical data. Server errors are reported with only the route, status, error class/code and request
+id; an optional `ERROR_TRACKING_URL` receives that scrubbed event, never an exception message.
 
 ```bash
 curl -X POST http://localhost:4000/api/v1/auth/register \
@@ -275,21 +300,31 @@ owns every date range and clock label, exactly as on the phone.
   pills that pair colour with text, progress bars with `aria-valuenow`, visible focus outlines,
   `role="alert"` errors, a global offline banner, and reduced-motion-safe transitions.
 
-The browser session uses bearer tokens from `localStorage` in Phase 6. This is deliberately called
-out as unfinished hardening: Phase 7 replaces it with `httpOnly` `Secure` cookies and CSRF
-protection. CORS accepts a comma-separated `WEB_ORIGIN`, so the dashboard on `:3000` and the Expo
-web preview on `:3111` can share one API.
+The browser session lives in the httpOnly cookies described under **Auth API**. The client calls
+`/auth/web/login` with `credentials: "include"`, retries one 401 after a single-flight
+`/auth/web/refresh`, and echoes the readable CSRF cookie in `X-CSRF-Token` for every mutation. A
+rejected refresh clears the React Query cache and returns to `/login`; a transport failure shows a
+"cannot reach the server" state with a retry button instead of silently signing the user out. CORS
+accepts a comma-separated `WEB_ORIGIN`, so the dashboard on `:3000` and the Expo web preview on
+`:3111` can share one API.
+
+Next sends `X-Content-Type-Options`, `X-Frame-Options: DENY`, a referrer policy, a restrictive
+`Permissions-Policy`, COOP and (in production) HSTS. The dev-tools indicator is disabled so it
+cannot pollute the accessibility tree.
 
 **Verified (Playwright, Chromium):** signed-out redirect → login → add a medicine → schedule three
 times (two past, one future in a fixed-offset account zone) → mark the current dose taken → turn an
 older pending dose into MISSED through the public take/undo API → History shows taken and missed
 with status, medicine and date filters → Overview reports 50% for 7 and 30 days → Settings saves
-the profile → edit the medicine → delete it → its history remains. The test creates a unique account
-and deletes it at the end. `pnpm test:e2e`; see `apps/web/e2e/dashboard.spec.ts`.
+the profile → edit the medicine → delete it → its history remains. The session check confirms the
+access and refresh cookies are httpOnly, the CSRF cookie is not, and no `med-reminder` session stays
+in `localStorage`. An axe scan (WCAG 2.0/2.1 A and AA tags) runs on the login, overview, medicines,
+medicine detail, history and settings screens with zero violations. The test creates a unique
+account and deletes it at the end. `pnpm test:e2e`; see `apps/web/e2e/dashboard.spec.ts`.
 
-**Not verified:** real browsers other than Chromium, screen-reader output, and a production HTTPS
-deployment. Phase 7 covers the cookie/CSRF migration, accessibility audit and hardening; Phase 8
-covers deployment.
+**Not verified:** real browsers other than Chromium, screen-reader output, a production HTTPS
+deployment, and the cookie flow through a reverse proxy. Phase 8 covers deployment and the HTTPS
+proxy.
 
 ### Evaluation
 
@@ -303,7 +338,8 @@ cd services/ocr
 
 Health checks:
 
-- API: <http://localhost:4000/api/v1/health>
+- API liveness: <http://localhost:4000/api/v1/health> (answers even while PostgreSQL is down)
+- API readiness: <http://localhost:4000/api/v1/health/ready> (database round-trip; `503` when unavailable)
 - OCR (after starting `services/ocr`): <http://localhost:8000/health>
 - Web: <http://localhost:3000>
 - Expo web: <http://localhost:8081> (press `w` after `pnpm dev:mobile`)
@@ -322,6 +358,7 @@ Health checks:
 | `pnpm --filter @med/web test:e2e:install` | Download the Chromium browser for Playwright |
 | `pnpm build` | Build every workspace in dependency order |
 | `pnpm format` / `pnpm format:check` | Prettier write / check |
+| `pnpm audit --prod --audit-level high` | Fail on high/critical production dependency advisories |
 | `pnpm verify` | lint + typecheck + test + build (what CI runs) |
 | `py -3.13 -m pytest -q` in `services/ocr` | OCR service tests |
 | `.venv\Scripts\python.exe -m evaluation.run` in `services/ocr` | Rebuild the OCR accuracy report |

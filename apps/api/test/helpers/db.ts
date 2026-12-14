@@ -3,8 +3,7 @@ import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 import request from "supertest";
 import { AppModule } from "../../src/app.module.js";
-import { ApiExceptionFilter } from "../../src/common/api-exception.filter.js";
-import { CORS_METHODS } from "../../src/config/cors.js";
+import { configureApp } from "../../src/app.setup.js";
 import { PrismaService } from "../../src/prisma/prisma.service.js";
 
 export interface TestContext {
@@ -13,13 +12,15 @@ export interface TestContext {
   close(): Promise<void>;
 }
 
-export async function createTestApp(): Promise<TestContext> {
+export async function createTestApp(options: { rateLimit?: boolean } = {}): Promise<TestContext> {
+  // Auth e2e files create many accounts in one minute; throttling has its own
+  // focused test that opts in. Tests still run the real guards otherwise.
+  process.env.RATE_LIMIT_ENABLED = options.rateLimit ? "true" : "false";
+
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
 
-  app.setGlobalPrefix(API_PREFIX.replace(/^\//, ""));
-  app.useGlobalFilters(new ApiExceptionFilter());
-  app.enableCors({ origin: "http://localhost:3000", methods: [...CORS_METHODS] });
+  configureApp(app, { logRequests: false });
   await app.init();
 
   return {

@@ -1,6 +1,6 @@
 # Progress
 
-Updated: 2026-12-14 (Phase 6)
+Updated: 2026-12-14 (Phase 7)
 
 ## Done
 
@@ -225,6 +225,68 @@ Updated: 2026-12-14 (Phase 6)
   Next production build, and `pnpm --filter @med/web test:e2e` against the live portable PostgreSQL
   and API. The Chromium flow passed (1 test, 13.9 s of test time).
 
+### Phase 7 — hardening (security, accessibility, errors, logging)
+
+- **App setup is shared.** `configureApp` in `apps/api/src/app.setup.ts` is used by `main.ts` and
+  the e2e test app, so tests exercise the real HTTP stack. It sets the global prefix, Helmet,
+  trust-proxy, request ids, CORS, the exception filter and shutdown hooks. Helmet sends a
+  `default-src 'none'` CSP with `frame-ancestors 'none'`, `nosniff`, a referrer policy,
+  `Cross-Origin-Resource-Policy: same-site`; HSTS (`max-age=15552000`) is production-only so a
+  localhost development browser cannot cache an HTTPS redirect.
+- **Browser sessions use cookies.** New `POST /auth/web/login`, `/auth/web/refresh` and
+  `/auth/web/logout` wrap the existing auth service. `med_access` is httpOnly, `Path=/api/v1`,
+  15 minutes; `med_refresh` is httpOnly, `Path=/api/v1/auth`, 30 days; `med_csrf` is readable,
+  `Path=/`, and is echoed in `X-CSRF-Token`. All are `SameSite=Lax` and `Secure` in production; a
+  successful login/refresh rotates the CSRF token. The mobile bearer endpoints are unchanged.
+- **CSRF and origin checks.** A global `CsrfGuard` applies to unsafe requests only. Requests with
+  session cookies must send a matching `X-CSRF-Token` (timing-safe compare) and an `Origin` in
+  `WEB_ORIGIN`; login is exempt from the token (it has no session yet) but still requires an allowed
+  origin. Bearer clients carry no cookies and are unaffected. Errors are `403 CSRF_FAILED` /
+  `403 ORIGIN_NOT_ALLOWED`.
+- **Rate limits.** `@nestjs/throttler` is global at 300 requests/minute per client, with tighter
+  decorators on auth (10/minute) and `POST /scans` (12/minute). The 429 body uses the common error
+  shape. `RATE_LIMIT_ENABLED=false` keeps the rest of the e2e suite deterministic; a dedicated file
+  turns it on and proves both limits. `TRUST_PROXY` is opt-in because trusting a proxy that is not
+  there lets clients spoof their address.
+- **Request ids and logs.** Every request gets an `X-Request-Id` (a well-formed caller id is kept,
+  otherwise a UUID) and error bodies repeat it as `requestId`. Request completion logs one line with
+  method, path without query, status, duration and id. `StructuredLogger` emits JSON lines in
+  production and readable text elsewhere; exception stacks are not written because they can embed
+  values. Bodies, query strings, tokens and medical data are never logged.
+- **Error tracking is scrubbed.** `TelemetryService` reports only `{ event, requestId, method,
+  route, statusCode, errorName, errorCode }` to an optional `ERROR_TRACKING_URL`, with a timeout and
+  fire-and-forget delivery. Messages, bodies, headers, query strings and stack traces never leave the
+  process. Unit tests feed a message containing a medicine name and an email and assert neither is in
+  the payload.
+- **Health checks.** `GET /health` stays a dependency-free liveness probe. `GET /health/ready`
+  performs `SELECT 1` and returns `503 { status: "unavailable" }` when PostgreSQL is down. Every API
+  response is `Cache-Control: no-store` so authenticated JSON cannot be served from a shared cache or
+  the back/forward cache after sign-out.
+- **Web client.** `apps/web/src/lib/api.ts` now sends `credentials: "include"` and no bearer token.
+  A 401 triggers one single-flight cookie refresh and one retry; refresh itself is CSRF-protected.
+  `session.tsx` has four states: loading, signed in, signed out and `unavailable` with a retry
+  button when the API cannot be reached. Logout clears the React Query cache. The Playwright test
+  asserts the access/refresh cookies are httpOnly, the CSRF cookie is readable, and no dashboard
+  session remains in `localStorage`.
+- **Next security headers.** `apps/web/next.config.ts` sets `nosniff`, `X-Frame-Options: DENY`,
+  referrer policy, `Permissions-Policy` (camera/microphone/geolocation/payment off), COOP and
+  production HSTS, disables `X-Powered-By` and the dev-tools indicator.
+- **Accessibility.** `@axe-core/playwright` runs WCAG 2.0/2.1 A and AA rules on login, overview,
+  medicines (empty), medicine detail, history and settings. The flow passes with zero violations.
+  The dev-tools overlay is excluded as a browser-chrome surface (and disabled in the config).
+- **Dependencies.** `pnpm audit --prod` reported one high (`effect@3.20.0` via
+  `@prisma/config`) and two moderate (`minimatch@10.2.6` via `@expo/fingerprint`) advisories. Root
+  pnpm overrides pin the patched `effect@3.22.1` and the already-present `minimatch@11.0.13`;
+  `pnpm audit --prod --audit-level high` is now clean and runs in CI before the build.
+- **CI.** The `node` job gained the audit step. A new `web-e2e` job starts PostgreSQL 18, installs
+  Chromium with system dependencies, applies migrations and runs the Playwright flow; the config
+  starts the API and Next servers itself when `CI=true`. The same path was exercised locally with
+  `CI=true` (both servers started by Playwright, 1 test passed).
+- **Tests.** 30 new API tests (7 web-session/cookie, 7 health/request-id/headers, 2 rate limit,
+  5 cookie serialisation, 3 telemetry, 2 structured logger, 2 env, 2 CORS additions) and 5 new
+  shared tests (session response and readiness schemas), plus the axe assertions and the sign-out
+  cookie check inside the Playwright flow.
+
 ## Verified locally (2026-12-13 to 2026-12-14)
 
 | Check | Command | Result |
@@ -233,9 +295,16 @@ Updated: 2026-12-14 (Phase 6)
 | Format | `pnpm format:check` | Pass, all files use Prettier style |
 | Lint | `pnpm lint` | Pass, no errors or warnings |
 | Typecheck | `pnpm typecheck` | Pass in shared, api, web, mobile (api includes tests) |
-| Unit tests | `pnpm test` | Pass: 52 shared + 101 api (unit + e2e) + 55 mobile tests |
+| Unit tests | `pnpm test` | Pass: 57 shared + 131 api (unit + e2e) + 55 mobile tests |
 | Build | `pnpm verify` (build step) | Pass: shared (tsc), api (nest), web (Next 16.5.1) |
-| Web dashboard flow | `pnpm test:e2e` (Playwright, Chromium) | Pass: 1 test, 13.9 s; login, medicine CRUD/schedule, take, missed via take+undo, history filters, 50% adherence, settings; test account deleted |
+| Web dashboard flow | `pnpm test:e2e` (Playwright, Chromium) | Pass: 1 test, 26.4 s; login, medicine CRUD/schedule, take, missed via take+undo, history filters, 50% adherence, settings, sign-out cookie clearing; test account deleted |
+| Web session cookies | `apps/api/test/web-auth.e2e.test.ts` | Pass: httpOnly access/refresh cookies, CSRF cookie readable, login/refresh rotation, replay revokes the family, logout clears 3 cookies and revokes |
+| CSRF and origin | same file | Pass: cookie mutation without/with a wrong token is 403 `CSRF_FAILED`; missing/foreign origin cannot log in; bearer mutation still succeeds without CSRF |
+| Rate limits | `apps/api/test/rate-limit.e2e.test.ts` | Pass: 11th login is 429, 13th upload is 429, earlier attempts are not |
+| Health, ids, headers | `apps/api/test/health.e2e.test.ts` | Pass: liveness 200 without DB; readiness 200 + `no-store`; UUID request id, caller id kept, unsafe id replaced, id in error body; nosniff/CSP/frame/referrer headers; no HSTS in test |
+| Dependency audit | `pnpm audit --prod --audit-level high` | Pass: no known vulnerabilities after pinning `effect@3.22.1` and `minimatch@11.0.13` |
+| Accessibility | Playwright + `@axe-core/playwright` | Pass: WCAG 2.0/2.1 A/AA scans on login, overview, medicines, detail, history and settings with zero violations |
+| Playwright CI path | `CI=true pnpm --filter @med/web test:e2e` | Pass: Playwright started API and Next itself, 1 test passed in 39.4 s |
 | Mobile export | `expo export --platform web / android / ios` | Pass, Metro resolves the platform storage split and expo-notifications |
 | CORS preflight | `apps/api/test/cors.e2e.test.ts` | 204 for `PUT`, `GET,POST,PUT,PATCH,DELETE` allowed |
 | CORS allow-list | `apps/api/src/config/env.test.ts` | Comma-separated `WEB_ORIGIN` parses to an origin array; invalid origin rejected |
@@ -355,13 +424,44 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   prompt instead of assuming reminders are exact.
 - **The web preview says notifications are unsupported.** It does not fake a reminder or hide the
   limitation; the same screen still demonstrates history and the offline queue.
-- **The dashboard uses the existing bearer-token API.** Phase 6 keeps the access and refresh tokens
-  in `localStorage`, like the Expo web preview, so it reuses the proven login/refresh contract and
-  cookie/CSRF work stays a single, deliberate Phase 7 change. The risk is documented as a known
-  problem, not treated as production-finished.
+- **Phase 6 shipped bearer tokens in `localStorage` deliberately, then replaced them.** Keeping
+  the proven login/refresh contract made the dashboard work end-to-end before hardening, with the
+  XSS risk recorded as a known problem. Phase 7 removed the token store; the historical decision is
+  kept here so the risk and the later fix are both visible.
 - **Server state is React Query, not server components.** The dashboard is a client application
-  because the session is browser storage and the API is cross-origin; pages still render static
+  because the session is an API-issued cookie and the API is cross-origin; pages still render static
   shells and explicit loading/error states rather than blocking on a server fetch.
+- **Browser sessions are httpOnly cookies plus double-submit CSRF.** Tokens never reach page
+  JavaScript. The readable CSRF cookie is not a credential on its own: a mutation also needs an
+  allowed `Origin`, and the server compares the header and cookie in constant time. Bearer clients
+  skip the check because they carry no ambient cookie. Cookies are `SameSite=Lax`, so the production
+  API must be same-site with the dashboard (the Phase 8 reverse proxy serves `/api/v1` on the web
+  origin).
+- **Rate limiting is deliberately in-process for now.** One API instance is the Phase 5 job
+  assumption anyway. A multi-replica deployment in Phase 8 needs a shared store (or one replica for
+  mutations) before these limits are exact; the current limiter still bounds a single instance.
+  Limiting is disabled in most e2e files so account setup cannot exhaust the auth budget, and one
+  focused file turns it on.
+- **Proxy trust is opt-in.** `TRUST_PROXY=false` by default: Express then ignores `X-Forwarded-For`,
+  so a direct client cannot choose its rate-limit key. The production compose sets it to true
+  because the reverse proxy is the only path to the API.
+- **Logs and telemetry are allow-listed.** A structured logger writes fixed fields, and the error
+  reporter builds a new object from a whitelist rather than serialising the exception. This is
+  stricter than redacting known patterns and survives future error messages that happen to contain
+  a medicine name.
+- **HSTS is production-only.** Sending it from a localhost development server would make the
+  browser force HTTPS on that host and break the plain-HTTP dev setup. The production compose is
+  the place that proves the header over TLS.
+- **Readiness is separate from liveness.** The load balancer can restart a process whose database
+  is down, but the liveness probe must not fail just because PostgreSQL is briefly unavailable.
+- **The axe run covers the product surfaces, not browser chrome.** The Next dev-tools overlay is
+  disabled in the config and excluded from the scan; the six user screens are scanned with WCAG
+  2.0/2.1 A/AA tags after their content loads. Keyboard-only operation, screen-reader output and
+  other browsers remain manual work, so this is an automated baseline, not a conformance claim.
+- **Audit fixes are pinned overrides, not silent ignores.** `effect` is a Prisma config
+  dependency and `minimatch` arrives through Expo's fingerprinting tool. Both patched versions are
+  compatible and already resolvable, so the root `pnpm.overrides` pins them and CI fails on future
+  high advisories instead of keeping an allow-list.
 - **CORS is an allow-list, not a wildcard.** `WEB_ORIGIN` accepts a comma-separated list so the
   dashboard and the Expo web preview can use one API. Adding an origin is an environment change,
   not a code change.
@@ -383,9 +483,13 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
 
 - Phase 5 source and tests are complete; its device acceptance gate (section 7) is still open because
   no physical Android or iOS device was available.
-- Phase 6 is complete: the Playwright flow for R9 and R10 passes. Its remaining hardening (cookie
-  auth/CSRF, rate limits, accessibility audit, CI wiring for Playwright) belongs to Phase 7.
-- Phases 7–8 per `PLAN.md` section 10.
+- Phase 6 is complete: the Playwright flow for R9 and R10 passes.
+- Phase 7 is complete for the security, reliability, accessibility, logging and CI parts of section
+  9. The section-9 items assigned to Phase 8 remain: Docker images and production compose, HTTPS
+  reverse proxy, separate production settings, rollback steps, EAS preview/production profiles, the
+  daily backup and a tested restore.
+- Phase 8 also owes the demo seed and the documents in section 12: OpenAPI, architecture and ER
+  diagrams, test report, deployment guide, user guide and known limits.
 
 ## Known problems
 
@@ -395,16 +499,26 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   reboot; after that `docker compose` should be re-checked.
 - The temporary PostgreSQL instance is not managed by the repo. Do not rely on it surviving a
   reboot, and never point it at real data.
-- Auth endpoints have no rate limiting yet; section 9 puts rate limits in Phase 7. Access tokens
-  stay valid until they expire (15 minutes) after logout or a password change, by design.
-- The web dashboard keeps the refresh token in `localStorage`, so any script injected into the page
-  could read it. Phase 7 replaces this with `httpOnly` `Secure` cookies plus CSRF protection, as
-  required by `PLAN.md` section 9. Do not present the current browser session as production-hardened;
-  it also means localStorage can retain a session after the tab is cloned.
-- Playwright is not wired into `.github/workflows/ci.yml` yet, and the local run assumes PostgreSQL
-  and the root `.env`. The flow passes here with Chromium; Firefox, WebKit, a screen reader and a
-  production HTTPS proxy are unverified. Phase 7/8 should add the browser job and a seeded CI
-  database.
+- Rate limiting is in process memory, per API instance. A multi-replica deployment either needs a
+  shared throttler store or must keep one instance for request handling; otherwise each replica
+  allows the full budget. The e2e suite also disables throttling in all but one file.
+- Access tokens stay valid until they expire (15 minutes) after logout or a password change, by
+  design; only refresh tokens are revoked immediately. A stolen access token is therefore usable for
+  up to its remaining lifetime.
+- The cookie flow has only been exercised over plain HTTP on localhost. `Secure`, HSTS and the
+  reverse proxy are production settings that need the Phase 8 deployment to be verified; the local
+  tests use the non-Secure development cookie on purpose.
+- Cookies are host-only and `SameSite=Lax`, so the production API must be served on the same site
+  as the dashboard (a proxy path such as `/api/v1`). A separate `api.example.com` origin would make
+  the CSRF cookie unreadable by the dashboard and require a deliberate cross-site cookie design.
+- Error tracking is implemented and unit-tested against a stubbed endpoint, but no real tracker was
+  configured or run here, and delivery failures are silent by design.
+- The axe scans are Chromium-only and cover six data-loaded screens. Keyboard-only navigation,
+  screen-reader announcements, zoom/reflow and Firefox/WebKit are not automated; treat the zero
+  violations as a baseline, not WCAG conformance.
+- The Playwright job is in CI but has not run on GitHub Actions from this machine. The local
+  `CI=true` run proves the config starts both servers; the job still needs its first real run.
+  Locally the flow assumes the portable PostgreSQL and root `.env`.
 - The dashboard is a client-rendered application with no service worker. An offline tab can read the
   last React Query data in that tab, but a reload while offline loses it; web mutations are not
   queued. The phone app remains the offline path for recording doses.
@@ -414,12 +528,13 @@ disappears on reboot; Docker or a hosted database replaces it for normal develop
   unreachable. The per-screen request errors remain the authoritative failure state.
 - CORS must list exact origins; a change of dashboard port or hostname requires a `WEB_ORIGIN`
   update. There is no wildcard.
-- Session bootstrap keeps the stored session when `/me` fails with a network error. The dashboard
-  then shows error/offline states until the API is reachable, instead of signing the user out; a
-  genuinely revoked session still redirects to login after a rejected refresh.
-- The Next dev tools overlay appears in development and adds an "Open Next.js Dev Tools" button to
-  the accessibility tree; production builds do not include it. Playwright disables nothing, so
-  selectors use exact labels where the overlay's aria-label could collide.
+- When the API is unreachable at startup, the dashboard shows an `unavailable` notice with a retry
+  button instead of guessing. It does not cache a signed-out state; a recovered API re-checks the
+  session. A genuinely revoked session still lands on `/login` after a rejected refresh.
+- Signing out while the API is unreachable clears the dashboard but cannot delete the httpOnly
+  cookies. The next successful load can therefore restore the session until the access cookie
+  expires or the refresh token is revoked; signing out with a connection revokes it (the Playwright
+  flow now covers that path).
 - The cron jobs assume one API instance. Running several replicas would duplicate work; the unique
   constraint makes generation harmless, but Phase 7/8 should add a distributed lock or a single
   scheduler process for the missed-dose and scan-cleanup jobs (both are idempotent, so the risk is

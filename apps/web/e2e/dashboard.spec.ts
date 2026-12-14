@@ -1,4 +1,5 @@
-import { expect, request, test, type APIRequestContext } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, request, test, type APIRequestContext, type Page } from "@playwright/test";
 
 const API_URL = (process.env.E2E_API_URL ?? "http://localhost:4000/api/v1").replace(/\/+$/, "");
 
@@ -49,6 +50,19 @@ function authorise(auth: AuthResponse): { Authorization: string } {
   return { Authorization: `Bearer ${auth.tokens.accessToken}` };
 }
 
+/** Axe's WCAG A/AA rules; the Next dev-tools host is not part of the app. */
+async function expectAccessible(page: Page, screen: string): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .exclude("[data-nextjs-dev-tools-button]")
+    .analyze();
+
+  const summary = results.violations
+    .map((violation) => `${violation.id}: ${violation.help} (${violation.nodes.length} nodes)`)
+    .join("; ");
+  expect(summary, `${screen} accessibility violations: ${summary}`).toBe("");
+}
+
 test("web dashboard flow: manage medicines and show taken and missed doses", async ({ page }) => {
   const api = await request.newContext();
 
@@ -78,6 +92,7 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
       await page.goto("/history");
       await expect(page).toHaveURL(/\/login/);
       await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+      await expectAccessible(page, "login");
     });
 
     await test.step("login opens the overview", async () => {
@@ -89,6 +104,17 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
         /Good (morning|afternoon|evening), E2E/,
       );
       await expect(page.getByText("Nothing scheduled today")).toBeVisible();
+      await expectAccessible(page, "overview");
+
+      // Session tokens are httpOnly cookies, never readable browser storage.
+      const stored = await page.evaluate(() =>
+        Object.keys(window.localStorage).filter((key) => key.startsWith("med-reminder")),
+      );
+      expect(stored).toEqual([]);
+      const cookies = await page.context().cookies();
+      expect(cookies.find((cookie) => cookie.name === "med_access")?.httpOnly).toBe(true);
+      expect(cookies.find((cookie) => cookie.name === "med_refresh")?.httpOnly).toBe(true);
+      expect(cookies.find((cookie) => cookie.name === "med_csrf")?.httpOnly).toBe(false);
     });
 
     await test.step("add a medicine and its schedule", async () => {
@@ -97,6 +123,7 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
         .getByRole("link", { name: "Medicines" })
         .click();
       await expect(page.getByRole("heading", { name: "Your medicines" })).toBeVisible();
+      await expectAccessible(page, "medicines empty");
       await page
         .locator("header")
         .getByRole("button", { name: "Add medicine", exact: true })
@@ -112,6 +139,7 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
       await page.getByLabel("Start date").fill(today);
       await page.getByRole("button", { name: "Save schedule" }).click();
       await expect(page.getByText("Schedule saved")).toBeVisible();
+      await expectAccessible(page, "medicine detail");
     });
 
     await test.step("seed a missed dose through the public API", async () => {
@@ -168,6 +196,7 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
       const results = page.getByRole("region", { name: "Dose results" });
       await expect(results.getByText("E2E Medicine")).toHaveCount(3);
       await expect(results.getByText(/3 doses · 1 taken · 1 missed · 1 pending/)).toBeVisible();
+      await expectAccessible(page, "history");
 
       await page.getByLabel("Status").selectOption("TAKEN");
       await page.getByRole("button", { name: "Apply filters" }).click();
@@ -214,6 +243,7 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
         .getByRole("link", { name: "Settings" })
         .click();
       await expect(page.getByRole("heading", { name: "Your account" })).toBeVisible();
+      await expectAccessible(page, "settings");
       await page.getByLabel("Name").fill("E2E Web Renamed");
       await page.getByRole("button", { name: "Save profile" }).click();
       await expect(page.getByText("Your profile is up to date.")).toBeVisible();
@@ -247,6 +277,19 @@ test("web dashboard flow: manage medicines and show taken and missed doses", asy
       await expect(results.getByText("E2E Medicine Edited")).toHaveCount(2);
       await expect(results.getByText("Taken", { exact: true })).toBeVisible();
       await expect(results.getByText("Missed", { exact: true })).toBeVisible();
+    });
+
+    await test.step("sign out revokes the cookies and the session", async () => {
+      await page.getByRole("button", { name: "Sign out" }).first().click();
+      await expect(page).toHaveURL(/\/login/);
+
+      const cookies = await page.context().cookies();
+      expect(cookies.find((cookie) => cookie.name === "med_access")).toBeUndefined();
+      expect(cookies.find((cookie) => cookie.name === "med_refresh")).toBeUndefined();
+      expect(cookies.find((cookie) => cookie.name === "med_csrf")).toBeUndefined();
+
+      await page.goto("/");
+      await expect(page).toHaveURL(/\/login/);
     });
   } finally {
     // The account deletion cascades every test row away.

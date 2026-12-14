@@ -28,6 +28,16 @@ export const envSchema = z.object({
   JWT_ACCESS_SECRET: z.string().min(32).default(DEV_ACCESS_SECRET),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  /** Per-IP request limits. Disabled only by the test helper and load tests. */
+  RATE_LIMIT_ENABLED: z.stringbool().default(true),
+  /** Trust the first proxy hop so rate limits use the real client address. */
+  TRUST_PROXY: z.stringbool().default(false),
+  /** Optional HTTPS endpoint for scrubbed error events. */
+  ERROR_TRACKING_URL: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.url().optional(),
+  ),
+  ERROR_TRACKING_TIMEOUT_MS: z.coerce.number().int().positive().max(10000).default(2000),
 });
 
 export type Env = z.infer<typeof envSchema>;

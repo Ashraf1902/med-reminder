@@ -33,6 +33,22 @@ describe("loadEnv", () => {
     expect(env.WEB_ORIGIN).toEqual(["http://localhost:3000", "http://localhost:3111"]);
   });
 
+  it("parses boolean switches and treats an empty tracking URL as unset", () => {
+    const env = loadEnv({
+      RATE_LIMIT_ENABLED: "false",
+      TRUST_PROXY: "1",
+      ERROR_TRACKING_URL: "",
+    });
+
+    expect(env.RATE_LIMIT_ENABLED).toBe(false);
+    expect(env.TRUST_PROXY).toBe(true);
+    expect(env.ERROR_TRACKING_URL).toBeUndefined();
+  });
+
+  it("rejects a malformed error tracking URL", () => {
+    expect(() => loadEnv({ ERROR_TRACKING_URL: "not-a-url" })).toThrow(EnvValidationError);
+  });
+
   it("never includes secret values in the error message", () => {
     try {
       loadEnv({ API_PORT: "abc" });
