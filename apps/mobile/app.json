@@ -6,7 +6,17 @@
     "scheme": "medreminder",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
+    "extra": {
+      "apiBaseUrl": "https://mahmoud.tail3c0dc5.ts.net/api/v1",
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "996bc314-c54e-42f0-9e3c-3a03bd0a536f"
+      }
+    },
     "plugins": [
       "expo-router",
       "expo-secure-store",
