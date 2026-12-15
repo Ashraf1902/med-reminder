@@ -7,7 +7,7 @@
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "extra": {
-      "apiBaseUrl": "https://mahmoud.tail3c0dc5.ts.net/api/v1",
+      "apiBaseUrl": "https://emcee-wow-angelic.ngrok-free.dev/api/v1",
       "router": {
         "asyncRoutes": {
           "web": true
