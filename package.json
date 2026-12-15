@@ -21,7 +21,8 @@
     "test:e2e": "pnpm build:shared && pnpm --filter @med/web test:e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+    "verify": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
+    "eas-build-post-install": "pnpm --filter @med/shared build"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
