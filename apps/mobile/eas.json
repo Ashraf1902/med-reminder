@@ -11,7 +11,7 @@
     "preview": {
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://emcee-wow-angelic.ngrok-free.dev/api/v1"
+        "EXPO_PUBLIC_API_URL": "http://localhost:4000/api/v1"
       },
       "android": {
         "buildType": "apk"
@@ -23,7 +23,7 @@
     "production": {
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://emcee-wow-angelic.ngrok-free.dev/api/v1"
+        "EXPO_PUBLIC_API_URL": "http://localhost:4000/api/v1"
       }
     }
   },
