@@ -12,20 +12,8 @@ session.
 
 ## Current deployment state
 
-The backend and dashboard are implemented. This machine currently runs the production Compose stack
-behind an **ngrok** public HTTPS tunnel:
-
-- Public API / dashboard origin: `https://emcee-wow-angelic.ngrok-free.dev`
-- API base used by the mobile app: `https://emcee-wow-angelic.ngrok-free.dev/api/v1`
-- Local Caddy entry point: `http://127.0.0.1:18080`
-- ngrok command on the hosting PC: `ngrok http 18080`
-
-ngrok URLs are temporary session URLs. If ngrok is restarted, the `https://*.ngrok-free.dev` URL can
-change. The app embeds its API URL at build time, so a new ngrok hostname requires a new EAS APK.
-The PC hosting Docker/Caddy and ngrok must stay on while the app is used.
-
-A direct Tailscale Funnel URL was tried first (`https://mahmoud.tail3c0dc5.ts.net/api/v1`) but TLS
-was unreliable from the target devices, so the mobile config was changed to ngrok.
+The backend and dashboard are implemented and run locally with Docker Compose, with Caddy on
+`http://127.0.0.1:18080`. There is no permanent host yet, so the app has no public URL.
 
 ## Status
 
@@ -36,8 +24,8 @@ preview builds have been run; see [`docs/test-report.md`](./docs/test-report.md)
 
 Open gates at the time of writing:
 
-- The current ngrok tunnel is a temporary hosting path, not a permanent cloud deployment.
-- Android sign-in and dashboard use over ngrok worked on the test phone.
+- There is no permanent host yet; the stack runs locally in Docker Compose.
+- Android sign-in and dashboard use worked on the test phone.
 - **Camera and gallery photo upload on the physical phone are still failing** with “Photo not sent”.
   Camera fails immediately when opening the camera; gallery fails after choosing a photo with
   “Can't reach the server”. Do not claim scanning works on the phone until this is fixed and
@@ -65,13 +53,12 @@ Open gates at the time of writing:
 - Docker with Compose v2 for PostgreSQL and the production stack.
 - Android Studio / Xcode for emulators, or a physical device for EAS builds.
 - An Expo account for EAS builds (`npx eas-cli login`).
-- ngrok (`ngrok http 18080`) only for the current temporary public mobile path.
 
 ## Fresh PC setup with OpenCode
 
 OpenCode is the coding agent used to run the commands here. On a new PC:
 
-1. Install Git, Node.js 22+, pnpm via Corepack, Python 3.13, Docker Desktop, and ngrok.
+1. Install Git, Node.js 22+, pnpm via Corepack, Python 3.13, and Docker Desktop.
 2. Clone the repo:
    ```powershell
    git clone https://github.com/Ashraf1902/med-reminder.git
@@ -137,21 +124,11 @@ The API tests refuse to run against a database whose name does not contain `test
 - Expo web: <http://localhost:8081> (press `w` after `pnpm dev:mobile`)
 - Production local stack through Caddy: <http://127.0.0.1:18080/api/v1/health>
 
-## Production stack behind ngrok
+## Production stack locally
 
-The current host uses the production Compose file with Caddy bound to loopback, and ngrok publishes
-that port:
-
-```bash
-# Windows / this PC
-ngrok http 18080
-```
-
-Keep the ngrok terminal open. The forwarding line shows the current public URL, for example:
-
-```text
-Forwarding  https://emcee-wow-angelic.ngrok-free.dev -> http://localhost:18080
-```
+The production Compose file runs the stack with Caddy bound to loopback on
+`http://127.0.0.1:18080`. There is no public host yet, so the stack is reachable only from this
+machine.
 
 From the repo root:
 
@@ -160,7 +137,7 @@ cp infra/.env.production.example infra/.env.production   # first time; fill valu
 docker compose --env-file infra/.env.production -f infra/docker-compose.prod.yml up -d --build
 ```
 
-Set `DOMAIN` and `WEB_ORIGIN` in `infra/.env.production` to the current ngrok hostname, then rebuild
+Set `DOMAIN` and `WEB_ORIGIN` in `infra/.env.production` to the origin you serve from, then rebuild
 the web image because `NEXT_PUBLIC_API_URL` is baked into the browser bundle:
 
 ```bash
@@ -172,7 +149,6 @@ Verify:
 
 ```bash
 curl.exe -sS http://127.0.0.1:18080/api/v1/health
-curl.exe -sS https://<current-ngrok-host>/api/v1/health
 ```
 
 The full host runbook, backup/restore commands, rollback steps and old direct-HTTPS notes are in
@@ -199,17 +175,19 @@ dashboard links can require the correct Expo account, so do not rely on them as 
 
 ### Build a new APK
 
-The API URL is embedded at build time. The current `apps/mobile/app.json` and `apps/mobile/eas.json`
-use:
+The API base is configured per environment. It is baked in at build time from `EXPO_PUBLIC_API_URL`
+(`apps/mobile/eas.json` sets it per build profile, and `apps/mobile/.env` overrides it for local
+runs), falling back to `http://localhost:4000/api/v1` in `apps/mobile/lib/env.ts`. Point it at the
+API origin the build should reach, for example:
 
 ```text
-https://emcee-wow-angelic.ngrok-free.dev/api/v1
+https://<api-host>/api/v1
 ```
 
-If ngrok gives you a different URL, update both files first and commit the change. Then:
+If the API URL changes, update it there and rebuild. Then:
 
 ```powershell
-cd "C:\Users\Mahmoud Ashraf\Documents\Default Project\med-reminder\apps\mobile"
+cd apps/mobile
 npx eas-cli login
 npx eas-cli build --profile preview --platform android --clear-cache
 ```
@@ -234,9 +212,9 @@ mobile code changes.
 
 ### Using the app
 
-1. Keep the PC on, Docker/Caddy running, and ngrok online.
-2. In phone Chrome, open `https://<current-ngrok-host>/api/v1/health` once. If ngrok shows a warning
-   page, tap through it. It should show JSON like `{"status":"ok",...}`.
+1. Keep the PC on and Docker/Caddy running.
+2. In phone Chrome, open `<api-host>/api/v1/health` once. It should show JSON like
+   `{"status":"ok",...}`.
 3. Open Med Reminder, register or sign in.
 4. Use manual entry if camera/gallery upload is not working yet on the device.
 
@@ -351,10 +329,8 @@ docs/           OpenAPI, architecture, deployment, user guide, test report, limi
 - **Playwright cannot reach the API** — set `E2E_API_URL` to the running API and allow the web origin
   in `WEB_ORIGIN`.
 - **Expo cannot resolve `@med/shared`** — run `pnpm install` from the repo root.
-- **ngrok URL changed** — update `apps/mobile/app.json` and `apps/mobile/eas.json`, then rebuild the
+- **API URL changed** — update `apps/mobile/app.json` and `apps/mobile/eas.json`, then rebuild the
   APK. Also update `DOMAIN`/`WEB_ORIGIN` and rebuild the web image.
-- **ngrok warning page in browser** — open the origin in Chrome once and tap through it; app requests
-  include `ngrok-skip-browser-warning`.
 - **Scan returns `FAILED` with no fields** — check `OCR_SERVICE_URL` and that the OCR service is
   running; the app should offer manual entry rather than block the user.
 - **Camera/gallery upload fails on the phone** — current known issue. Check permissions first, then
